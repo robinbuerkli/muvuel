@@ -14,7 +14,7 @@
 
   type View = 'source' | 'split' | 'tree';
   type LargeFile = { bytes: number };
-  type Tab = { id: number; title: string; source: string; view: View; expanded: number[]; selected: number | null; cursor: number; large?: LargeFile | null; scope?: number; page?: number; scrollRow?: number; scrollByte?: number; find?: FindOptions; table?: TableState };
+  type Tab = { id: number; title: string; source: string; privateTab?: boolean; view: View; expanded: number[]; selected: number | null; cursor: number; large?: LargeFile | null; scope?: number; page?: number; scrollRow?: number; scrollByte?: number; find?: FindOptions; table?: TableState };
   type Workspace = { activeId: number; tabs: Tab[] };
   type Inspection = { nodes: Node[] } | { diagnostic: { message: string; offset: number } };
   type OpenedFile = { title: string; source: string; large: LargeFile | null; disk_only?: boolean };
@@ -28,6 +28,7 @@
   const mac = /Mac/.test(navigator.platform);
   const mod = mac ? '⌘' : 'Ctrl+';
   const paletteShortcut = mac ? '⌘⇧P' : 'Ctrl+Shift+P';
+  const privateShortcut = mac ? '⌘⇧T' : 'Ctrl+Shift+T';
   const example = `{
   "request": {
     "id": 9007199254740993,
@@ -54,6 +55,7 @@
   let tabs = $state<Tab[]>([draft()]);
   let appearance = $state(readAppearance());
   let activeId = $state(1);
+  let normalActiveId = 1;
   const active = $derived(tabs.find((tab) => tab.id === activeId)!);
   let ready = $state(false);
   let recoveryError = $state(false);
@@ -179,27 +181,32 @@
   });
 
   let revision = 0;
+  let sessionRevision = 0;
   let savedRevision = 0;
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
   let saving: Promise<void> | undefined;
 
-  function changed() {
-    status = recoveryError ? 'Autosave paused' : 'Saving…';
+  function changed(persist = !active.privateTab) {
     revision += 1;
+    if (!persist) return;
+    sessionRevision += 1;
+    status = recoveryError ? 'Autosave paused' : 'Saving…';
     clearTimeout(saveTimer);
     if (!recoveryError) saveTimer = setTimeout(() => void save().catch(() => {}), 450);
   }
 
   async function save() {
     if (recoveryError) throw new Error('Restore failed. Export your drafts before quitting.');
-    while (savedRevision !== revision) {
+    while (savedRevision !== sessionRevision) {
       if (!saving) {
-        const current = revision;
-        const workspace = $state.snapshot({ activeId, tabs });
+        const current = sessionRevision;
+        const normalTabs = tabs.filter(tab => !tab.privateTab);
+        const restoreId = normalTabs.find(tab => tab.id === normalActiveId)?.id ?? normalTabs[0]?.id ?? 0;
+        const workspace = $state.snapshot({ activeId: restoreId, tabs: normalTabs });
         saving = invoke('save_session', { workspace })
           .then(() => {
             savedRevision = current;
-            if (savedRevision === revision) status = 'Saved locally';
+            if (savedRevision === sessionRevision) status = 'Saved locally';
           })
           .catch((reason: unknown) => {
             status = 'Save failed';
@@ -220,7 +227,7 @@
       closing = true;
       try {
         clearTimeout(saveTimer);
-        if (ready && revision !== savedRevision) await save();
+        if (ready && sessionRevision !== savedRevision) await save();
         await window.destroy();
       } catch (reason) {
         error = String(reason);
@@ -237,9 +244,10 @@
       if (workspace?.tabs.length) {
         tabs = workspace.tabs;
         activeId = tabs.some((tab) => tab.id === workspace.activeId) ? workspace.activeId : tabs[0].id;
+        normalActiveId = activeId;
         nextId = Math.max(...tabs.map((tab) => tab.id)) + 1;
       }
-      status = workspace ? 'Saved locally' : 'Local workspace';
+      status = workspace ? 'Saved locally' : 'Normal tabs save on this device';
     }).catch((reason: unknown) => {
       recoveryError = true;
       status = 'Autosave paused';
@@ -256,22 +264,25 @@
     };
   });
 
-  function addTab(title?: string, source?: string, activate = true) {
+  function addTab(title?: string, source?: string, privateTab = false) {
     if (!ready) return;
     if (tabs.length >= 12) {
       error = 'Close a tab before opening another. This preview supports up to 12 tabs.';
       return;
     }
     const tab = draft(title, source);
-    insertTab(tab, activate);
+    if (privateTab) tab.privateTab = true;
+    insertTab(tab, true);
     if (!source) void tick().then(() => { if (activeId === tab.id && !palette?.isOpen()) editor?.focus(); });
   }
+
+  function newPrivateTab() { addTab(undefined, undefined, true); }
 
   function insertTab(tab: Tab, activate: boolean) {
     tabs.push(tab);
     if (tab.large) largeReady.add(tab.id);
-    if (activate) activeId = tab.id;
-    changed();
+    if (activate) activateTab(tab);
+    changed(!tab.privateTab);
   }
 
   function loadLarge(id: number) {
@@ -291,10 +302,16 @@
     return load;
   }
 
+  function activateTab(tab: Tab) {
+    activeId = tab.id;
+    if (!tab.privateTab) normalActiveId = tab.id;
+  }
+
   function switchTab(id: number) {
-    if (id === activeId) return;
-    activeId = id;
-    changed();
+    const tab = tabs.find(item => item.id === id);
+    if (!tab || id === activeId) return;
+    activateTab(tab);
+    changed(!tab.privateTab);
   }
 
   function closeTab(id: number) {
@@ -311,9 +328,10 @@
       void invoke('close_large', { id }).catch(() => {});
     }
     inspections.delete(id);
+    const previousNormal = normalActiveId;
     if (tabs.length === 0) tabs.push(draft());
-    if (id === activeId) activeId = tabs[Math.min(index, tabs.length - 1)].id;
-    changed();
+    if (id === activeId) activateTab(tabs[Math.min(index, tabs.length - 1)]);
+    changed(!tab.privateTab || normalActiveId !== previousNormal);
   }
 
   function edit(source: string) {
@@ -332,7 +350,7 @@
     return false;
   }
 
-  async function openDocument(load: (id: number) => Promise<OpenedFile | null>) {
+  async function openDocument(load: (id: number, privateTab: boolean) => Promise<OpenedFile | null>) {
     if (opening || !ready) return;
     if (tabs.length >= 12) {
       error = 'Close a tab before opening another. This preview supports up to 12 tabs.';
@@ -341,9 +359,10 @@
     opening = true;
     error = '';
     const requestedFrom = activeId;
+    const privateTab = Boolean(active.privateTab);
     const id = nextId++;
     try {
-      const file = await load(id);
+      const file = await load(id, privateTab);
       if (!file) return;
       if (tabs.length >= 12) {
         if (file.large) await invoke('close_large', { id });
@@ -352,7 +371,7 @@
       }
       const { title, source, large, disk_only } = file;
       if (disk_only) textOnly.add(id);
-      insertTab({ title, source, large, id, view: large ? 'tree' : 'split', expanded: [0], selected: null, cursor: 0 },
+      insertTab({ title, source, large, id, privateTab: privateTab || undefined, view: large ? 'tree' : 'split', expanded: [0], selected: null, cursor: 0 },
         activeId === requestedFrom);
     } catch (reason) {
       error = String(reason);
@@ -380,7 +399,7 @@
     if (bytes > maxPasteBytes) {
       error = 'Use Open file for JSON larger than 16 MiB.';
     } else {
-      void openDocument((id) => invoke('paste_large', { id, title: 'Pasted JSON', source }));
+      void openDocument((id, privateTab) => invoke('paste_large', { id, title: 'Pasted JSON', source, privateTab }));
     }
     return true;
   }
@@ -403,7 +422,7 @@
       error = 'Use Open file for JSON larger than 16 MiB.';
       return;
     }
-    await openDocument(async (id) => {
+    await openDocument(async (id, privateTab) => {
       let source: string;
       try {
         source = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await file.arrayBuffer());
@@ -411,7 +430,7 @@
         throw new Error('Could not read the file as UTF-8.');
       }
       if (file.size > maxBytes) {
-        return invoke('paste_large', { id, title: file.name, source });
+        return invoke('paste_large', { id, title: file.name, source, privateTab });
       }
       return { title: file.name, source, large: null };
     });
@@ -585,14 +604,16 @@
     : diskOnly ? 'Formatted preview requires Structure.'
     : !largeReady.has(activeId) ? 'Wait for the file to open.'
     : preparingPreviews.has(activeId) ? 'Preparing the formatted preview.' : undefined);
-  const openExample = () => addTab('Example.json', example);
+  const openExample = () => addTab('Example.json', example, active.privateTab);
 
   const commands: Command[] = [
     { id: 'open', label: 'Open File…', shortcut: `${mod}O`, disabled: openDisabled, run: () => openFile() },
     { id: 'new-tab', label: 'New Tab', aliases: ['scratch'], shortcut: `${mod}T`, disabled: canAddTab, run: () => addTab() },
+    { id: 'new-private-tab', label: 'New Private Tab', shortcut: privateShortcut, privateTarget: true, disabled: canAddTab, run: newPrivateTab },
     { id: 'switch-tab', label: 'Switch Tab…', aliases: ['open tabs', 'go to tab'], disabled: () => whenReady() ?? (tabs.length < 2 ? 'Open another tab first.' : undefined),
       pick: () => tabs.map((tab, index) => ({ id: `tab-${tab.id}`,
-        label: tabs.some((other) => other.id !== tab.id && other.title === tab.title) ? `${tab.title} · Tab ${index + 1}` : tab.title,
+        label: (tabs.some((other) => other.id !== tab.id && other.title === tab.title) ? `${tab.title} · Tab ${index + 1}` : tab.title) + (tab.privateTab ? ' · Private' : ''),
+        privateTarget: tab.privateTab,
         disabled: () => tabs.some((item) => item.id === tab.id) && activeId !== tab.id ? undefined : 'This tab is already active or unavailable.',
         run: () => { switchTab(tab.id); void focusPane(tab.view === 'tree' ? 'tree' : 'source'); } })) },
     { id: 'close-tab', label: 'Close Current Tab', disabled: whenReady,
@@ -651,7 +672,7 @@
     if (palette.isOpen()) return;
     switch (event.key.toLowerCase()) {
       case 'o': void openFile(); break;
-      case 't': addTab(); break;
+      case 't': if (event.shiftKey) newPrivateTab(); else addTab(); break;
       case 's': if (active.source) exportDraft(); break;
       case 'f': if (ready) void find?.open(); break;
       default: return;
@@ -680,13 +701,14 @@
     <div class="documents">
       <div class="documents-head">
         <h2 id="documents-title">Open documents</h2>
+        <button type="button" class="new-private-tab" disabled={Boolean(canAddTab())} aria-label="New private tab" title={canAddTab() ?? `New private tab (${privateShortcut})`} onclick={newPrivateTab}>Private</button>
         <button class="icon-button add-tab" type="button" aria-label="New tab" disabled={Boolean(canAddTab())} title={canAddTab() ?? `New tab (${mod}T)`} onclick={() => addTab()}>+</button>
       </div>
       <nav class="tabs" bind:this={documents} aria-labelledby="documents-title">
         {#each tabs as tab (tab.id)}
           <div class="document-tab" class:current={activeId === tab.id} data-tab={tab.id}>
             <button type="button" class="tab-label" title={tab.title} aria-current={activeId === tab.id ? 'page' : undefined}
-              onclick={() => switchTab(tab.id)} disabled={!ready}><span class="file-symbol" aria-hidden="true">&#123;&#125;</span><span class="tab-name">{tab.title}</span></button>
+              onclick={() => switchTab(tab.id)} disabled={!ready}><span class="file-symbol" aria-hidden="true">&#123;&#125;</span><span class="tab-name">{tab.title}</span>{#if tab.privateTab}<span class="private-mark">Private</span>{/if}</button>
             <button type="button" class="icon-button close" aria-label={`Close ${tab.title}`} onclick={() => closeTab(tab.id)} disabled={!ready}>×</button>
           </div>
         {/each}
@@ -705,6 +727,7 @@
     <header class="document-bar">
       <div class="document-title">
         <span class="file-symbol" aria-hidden="true">&#123;&#125;</span><h1 title={active.title}>{active.title}</h1>
+        {#if active.privateTab}<span class="private-mark">Private</span>{/if}
         {#if active.large}<span class="read-only" title={diskOnly ? 'This file exceeds the available index budget. JSON text and literal Find are available.' : undefined}>{diskOnly ? 'Text only' : 'Read-only'}</span>{/if}
       </div>
       <div class="document-tools">
@@ -822,15 +845,15 @@
     {/if}
 
     {#key active.id}
-      <Records bind:this={records} id={active.id} source={active.large ? undefined : active.source} areaHeight={workbenchHeight}
+      <Records bind:this={records} id={active.id} privateTab={active.privateTab} source={active.large ? undefined : active.source} areaHeight={workbenchHeight}
         ready={ready && (!active.large || largeReady.has(active.id))} settings={diskOnly ? undefined : active.table}
         save={(state) => { active.table = state; changed(); }} reveal={revealRange} />
     {/key}
     </div>
 
     <footer class="status-bar">
-      <span class="save-status" class:busy={!ready || opening || status === 'Saving…'}
-        class:failed={recoveryError || status === 'Save failed'} role="status">{opening ? 'Opening JSON…' : status}</span>
+      <span class="save-status" class:busy={!ready || opening || (!active.privateTab && status === 'Saving…')}
+        class:failed={!active.privateTab && (recoveryError || status === 'Save failed')} role="status">{opening ? 'Opening JSON…' : active.privateTab ? 'Private · session only' : status}</span>
       <span class="document-status" class:failed={Boolean(diagnostic)}>
         {#if active.large}{(active.large.bytes / (1024 * 1024)).toFixed(1)} MiB · JSON
         {:else}{diagnostic ? 'Invalid or unsupported JSON' : nodes.length ? 'Valid JSON' : 'JSON'}{/if}
@@ -838,5 +861,5 @@
     </footer>
   </div>
 </div>
-<Palette bind:this={palette} commands={paletteCommands} context={commandContext} />
+<Palette bind:this={palette} commands={paletteCommands} context={commandContext} privateContext={() => Boolean(active.privateTab)} />
 {#if dragging}<div class="drop-zone" aria-hidden="true">Drop a JSON file</div>{/if}

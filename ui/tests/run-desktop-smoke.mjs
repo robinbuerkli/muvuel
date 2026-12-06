@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -47,6 +47,15 @@ try {
   }));
   await writeFile(fixture, JSON.stringify({ records }));
   await run(false);
+  const sessionFiles = (await readdir(folder)).filter(name => name.startsWith('session.sqlite3'));
+  const snapshots = (await readdir(join(folder, 'pastes'), { withFileTypes: true })
+    .catch(error => { if (error.code === 'ENOENT') return []; throw error; }))
+    .filter(file => file.isFile()).map(file => join('pastes', file.name));
+  for (const name of [...sessionFiles, ...snapshots]) {
+    if ((await readFile(join(folder, name))).includes('muvuel-private-smoke')) {
+      throw new Error('Private work was written to application storage.');
+    }
+  }
   await run(true);
 } finally {
   await rm(folder, { recursive: true, force: true });

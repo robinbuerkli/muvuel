@@ -32,8 +32,8 @@
     total: number; offset: number; ambiguous: number; partial: boolean; columns: string[][]; fields: string[][];
     rows: { index: number; span: Span; cells: { text: string; kind: string; span?: Span }[] }[];
   };
-  let { id, source, ready, settings, save, reveal, areaHeight }: {
-    id: number; source?: string; ready: boolean; settings?: TableState; areaHeight: number;
+  let { id, privateTab, source, ready, settings, save, reveal, areaHeight }: {
+    id: number; privateTab?: boolean; source?: string; ready: boolean; settings?: TableState; areaHeight: number;
     save: (table: TableState) => void; reveal: (start: number, end: number) => void;
   } = $props();
 
@@ -59,6 +59,7 @@
   }
 
   function rememberHeight() {
+    if (privateTab) return;
     try { localStorage.setItem(heightKey, String(fraction)); }
     catch { /* The resized panel still applies in this tab. */ }
   }

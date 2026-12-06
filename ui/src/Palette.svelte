@@ -2,7 +2,7 @@
   import { tick } from 'svelte';
   import { rankCommands, type Command } from './commands';
 
-  let { commands, context }: { commands: Command[]; context: () => string } = $props();
+  let { commands, context, privateContext }: { commands: Command[]; context: () => string; privateContext: () => boolean } = $props();
   let dialog: HTMLDialogElement;
   let search = $state<HTMLInputElement>();
   let opened = $state(false);
@@ -15,7 +15,7 @@
   let invoker: HTMLElement | null;
   let target: string;
 
-  const results = $derived(opened ? rankCommands(picker?.pick?.() ?? commands, query, picker ? [] : recent) : []);
+  const results = $derived(opened ? rankCommands(picker?.pick?.() ?? commands, query, picker || privateContext() ? [] : recent) : []);
   const enabled = $derived(results.filter((entry) => !entry.reason));
   const selected = $derived(enabled.find((entry) => entry.command.id === selection) ?? enabled[0]);
 
@@ -74,7 +74,9 @@
       return;
     }
     const id = picker?.id ?? command.id;
-    recent = [id, ...recent.filter((item) => item !== id)].slice(0, 5);
+    if (!privateContext() && !picker?.privateTarget && !command.privateTarget) {
+      recent = [id, ...recent.filter((item) => item !== id)].slice(0, 5);
+    }
     close();
     command.run();
   }

@@ -3,6 +3,7 @@ export type Command = {
   label: string;
   aliases?: string[];
   shortcut?: string;
+  privateTarget?: boolean;
   disabled?: () => string | undefined;
 } & ({ run: () => unknown; pick?: never } | { pick: () => Command[]; run?: never });
 

@@ -124,7 +124,10 @@
     });
   });
 
-  onDestroy(() => running?.cancel());
+  onDestroy(() => {
+    running?.cancel();
+    running = undefined;
+  });
 
   function keydown(event: KeyboardEvent) {
     if (event.defaultPrevented || event.isComposing || !(event.target instanceof Node) || !form?.contains(event.target)) return;

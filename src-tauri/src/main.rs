@@ -40,8 +40,15 @@ async fn inspect(source: String) -> Result<Inspection, String> {
 struct OpenedFile {
     title: String,
     source: String,
-    large: Option<FileReference>,
+    large: Option<OpenedSource>,
     disk_only: bool,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum OpenedSource {
+    File(FileReference),
+    Memory { bytes: usize },
 }
 
 const OPEN_BUDGET: usize = 256 * 1024 * 1024;
@@ -153,7 +160,7 @@ async fn open_file(
         Ok(Some(OpenedFile {
             title,
             source: String::new(),
-            large: Some(reference),
+            large: Some(OpenedSource::File(reference)),
             disk_only,
         }))
     })
@@ -185,6 +192,7 @@ async fn paste_large(
     id: u32,
     title: String,
     source: String,
+    private_tab: Option<bool>,
     store: State<'_, session::Store>,
     files: State<'_, LargeFiles>,
 ) -> Result<OpenedFile, String> {
@@ -198,6 +206,28 @@ async fn paste_large(
             .refill
             .lock()
             .map_err(|_| "Could not start reading the paste.")?;
+        if private_tab.unwrap_or(false) {
+            let remaining = files.remaining()?;
+            let limit = "This private import exceeds the available memory. Close another tab and try again.";
+            if source.capacity() > remaining / 2 {
+                return Err(limit.into());
+            }
+            let bytes = source.len();
+            let document = PagedJson::with_budget(source, remaining);
+            if document.retained_bytes() > remaining {
+                return Err(limit.into());
+            }
+            files.documents
+                .lock()
+                .map_err(|_| "Could not access open files.")?
+                .insert(id, LargeDocument::Indexed(Arc::new(document)));
+            return Ok(OpenedFile {
+                title,
+                source: String::new(),
+                large: Some(OpenedSource::Memory { bytes }),
+                disk_only: false,
+            });
+        }
         let reference = store.keep_paste(&source)?;
         drop(source);
         match reference
@@ -207,7 +237,7 @@ async fn paste_large(
             Ok(disk_only) => Ok(OpenedFile {
                 title,
                 source: String::new(),
-                large: Some(reference),
+                large: Some(OpenedSource::File(reference)),
                 disk_only,
             }),
             Err(error) => {

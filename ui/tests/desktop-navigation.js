@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { emit } from '@tauri-apps/api/event';
 import { EditorView } from '@codemirror/view';
 
+const privateMarker = 'muvuel-private-smoke';
 const trials = 20;
 const warmups = 3;
 const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
@@ -400,6 +401,9 @@ async function smoke(restoring) {
   if (restoring) {
     await until(() => header() === 'records.json' && marker() && count().includes('419'), 'restored document, JSON pane, and Records table');
     const workspace = await invoke('load_session');
+    if (JSON.stringify(workspace).includes(privateMarker) || workspace.tabs.some(tab => tab.privateTab)) {
+      throw new Error('Private work was present after relaunch.');
+    }
     const tab = workspace.tabs.find((tab) => tab.id === workspace.activeId);
     if (tab.cursor === 0 || tab.table.query.sort.field[0] !== 'n' || tab.table.query.filters[0].operand !== '200') {
       throw new Error('The saved selection, sort, or filter was lost.');
@@ -451,6 +455,48 @@ async function smoke(restoring) {
   await until(() => find('th[aria-sort="ascending"]')?.textContent.includes('/n'), 'sorted Records table');
   find('button[aria-label="Show record 1"]').click();
   await until(() => marker()?.textContent.includes('"n":1'), 'record reveal in JSON');
+
+  find('button[aria-label="Command Palette"]').click();
+  await until(paletteInput, 'open command palette');
+  const mostRecent = paletteInput().getAttribute('aria-activedescendant');
+  setField(paletteInput(), 'new private tab');
+  await until(() => find('#command-new-private-tab[aria-selected="true"]'), 'private tab command');
+  key(paletteInput(), 'Enter');
+  await until(() => find('.document-title .private-mark') && find('.source-editor .cm-editor'), 'private draft');
+  const editor = EditorView.findFromDOM(find('.source-editor .cm-editor'));
+  editor.dispatch({ changes: { from: 0, insert: JSON.stringify({ text: privateMarker + '-draft' }) } });
+  const paste = new DataTransfer();
+  paste.setData('text/plain', JSON.stringify({
+    records: [{ status: 200, text: privateMarker + '-paste' }, { status: 503, text: 'example' }],
+    padding: 'x'.repeat(1024 * 1024),
+  }));
+  find('.source-editor .cm-content').dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: paste }));
+  await until(() => header() === 'Pasted JSON' && find('.document-title .private-mark') && tree(), 'large private paste');
+  key(document.activeElement, 'f', { metaKey: mac, ctrlKey: !mac });
+  await until(() => find('.find-bar input'), 'private Find form');
+  const privateFind = find('.find-bar');
+  setField(privateFind.querySelector('input'), privateMarker + '-paste');
+  privateFind.requestSubmit();
+  await until(() => find('button[aria-label="Open containing records table"]'), 'private Find match');
+  find('button[aria-label="Open containing records table"]').click();
+  await until(() => count().includes('2 rows'), 'private Records table');
+  const privateFilter = find('form[aria-label="Filter records"]');
+  setField(privateFilter.querySelector('[aria-label="Filter field"]'), '/status');
+  setField(privateFilter.querySelector('[aria-label="Filter operand"]'), '200');
+  privateFilter.requestSubmit();
+  await until(() => count().includes('1 row'), 'private Records filter');
+
+  const privateTabId = find('.document-tab.current').dataset.tab;
+  find('.tab-label[title="records.json"]').click();
+  await until(() => header() === 'records.json', 'normal workspace');
+  find('button[aria-label="Command Palette"]').click();
+  await until(() => paletteInput()?.getAttribute('aria-activedescendant') === mostRecent, 'private command excluded from palette recents');
+  setField(paletteInput(), 'switch tab');
+  await until(() => find('#command-switch-tab[aria-selected="true"]'), 'switch tab command');
+  key(paletteInput(), 'Enter');
+  await until(() => find('#command-tab-' + privateTabId), 'private tab in the switch picker');
+  find('#command-tab-' + privateTabId).click();
+  await until(() => header() === 'Pasted JSON' && find('.save-status')?.textContent === 'Private · session only', 'private tab active at quit');
 }
 
 const mode = new URL(import.meta.url).searchParams;
