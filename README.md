@@ -61,6 +61,17 @@ Run the navigation benchmark with `npm run bench:navigation -- /path/to/fixture.
 
 For Search and Records, generate both 100 MiB fixtures with `node ui/tests/analysis-fixtures.mjs /path/to/fixtures` and run the benchmark for each with `MUVUEL_BENCH_ANALYSIS=1`.
 
+### Large-file benchmarks
+
+Muvuel backend times on Apple Silicon. The 3 GB Structure timings come from a single run on a 2.8 GB synthetic JSON array with 50,000,001 entries. The 3 GB Find timing is the median for the Texas GeoJSON and includes streaming ZIP decompression. The other rows report medians.
+
+| File size | Build index and read first Structure page | Read final Structure page | Full-file literal Find with no match |
+| --- | ---: | ---: | ---: |
+| 10 MB | 16.8 ms | 0.027 ms | — |
+| 100 MB | 186 ms | 0.069 ms | — |
+| 1 GB | 2.29 s | 0.091 ms | — |
+| 3 GB | 4.66 s (index build only) | 0.039 ms | 1.91 s |
+
 ## Releases
 
 Desktop builds run nightly and can also be dispatched from Actions. To cut a stable release, update `version` in `src-tauri/tauri.conf.json` and push the matching `v` tag, such as `v0.1.0`. Review the draft and its `SHA256SUMS` before publishing. A matching beta tag such as `v0.1.0-beta.1` publishes a prerelease once all three installers and the checksums are built.
