@@ -6,28 +6,45 @@ A local-first workbench for editing and inspecting JSON and XML, browsing large 
 
 ## Features
 
-- **Source and Structure** — Edit JSON or XML drafts in a resizable split view, browse large files from disk, and jump from a tree selection to its source. Copy values, JSON Pointers, or namespace-aware XML paths.
+- **Source and Structure** — Edit JSON or XML in a resizable split view. Follow breadcrumbs, fold multiline JSON, copy JSON Pointers or namespace-aware XML paths, and jump between tree values and source. Large JSON can build a temporary disk-backed Structure index.
 - **Formatting** — Format JSON while preserving key order, duplicate keys, and number spellings. Preview formatted XML.
-- **Find** — Press `⌘F` or `Ctrl+F` to search keys, XML names, values, or raw source with text or regex. Open the results list to see matches in context and jump to their source.
-- **Records** — Browse arrays of JSON objects and repeated XML elements as tables. Filter and sort rows, choose columns with nested paths such as `/properties/status`, save views, and export matching JSON records as JSON, CSV, or XLSX.
+- **Find** — Search keys, XML names, values, or raw source with text or regex using `⌘F` or `Ctrl+F`. Read matching lines in context and jump to the document or the surrounding record.
+- **Records** — Browse JSON arrays and repeated XML elements as tables. Filter, sort, choose nested columns, and save views. Export matching JSON records as JSON, CSV, or XLSX.
 - **CSV and Excel import** — Browse delimited text and Excel worksheets as read-only Records tables backed by local JSON snapshots. CSV import detects commas, semicolons, and tabs, uses the first row as headers, and preserves cells as text. XLSX import uses the first populated row as headers, opens the first sheet with data rows, and lists the other sheets in Structure. It shows saved formula results when available.
 - **HTTP archives** — Open a `.har` capture to browse requests by method, URL, status, and timing. Select a row to jump to its original JSON.
+- **Map** — Plot GeoJSON points, lines, and areas on an offline Protomaps basemap. Map also appears for coordinate-like arrays, where you choose the axes and a coordinate system before plotting. Select any plotted feature to jump to its source.
 - **Workspace** — Resume regular tabs across launches. Use the command palette (`⌘⇧P` or `Ctrl+Shift+P`) for keyboard navigation and system, light, or dark appearance.
-- **Private tabs** — Choose **New Private Tab** in Commands or press `⌘⇧T` or `Ctrl+Shift+T` for a session-only tab. Files opened or dropped from a private tab are also private. Private tabs, their Find and Records state, and commands run from them are excluded from workspace recovery and palette recents. Explicit exports still write to the location you choose.
+- **Private tabs** — Choose **New Private Tab** in Commands or press `⌘⇧T` or `Ctrl+Shift+T`. Files opened or dropped from a private tab join the private session. Private tabs and their Find, Records, and Map settings stay in memory. Explicit exports write to the location you choose.
 
 ## Records table preview
 
 ![Muvuel’s Records table showing shipped orders filtered by status and sorted by total in descending order.](docs/muvuel-records.png)
 
+## Coordinate maps
+
+![Muvuel plotting a GeoJSON route and four places in Switzerland on the offline world basemap, with a feature list and OpenStreetMap attribution.](docs/muvuel-map.png)
+
+Open **Map** when the root or selected value is GeoJSON, or when the selected array contains coordinate-like rows. For ordinary arrays, use **Map Coordinates** to confirm the field names or tuple positions. The picker includes 268 coordinate systems searchable by name or EPSG code, including Swiss LV95 (EPSG:2056), LV03 (EPSG:21781), WGS 84, Web Mercator, and all WGS 84 UTM zones. Conversions run locally and use grid-free datum transformations for display. [swisstopo coordinate transformations](https://www.swisstopo.admin.ch/en/transformations-3d-position)
+
+The bundled Protomaps world map shows country boundaries and major cities offline. For street and building detail, choose **Open local basemap** and select a regional Protomaps `.pmtiles` archive. **Fit basemap coverage** takes you to the area covered by that file. The archive remains available in its tab until the app exits. [Protomaps downloads and OpenStreetMap licensing](https://docs.protomaps.com/basemaps/downloads)
+
+For example, use the PMTiles CLI to extract Zürich from a pinned Protomaps build.
+
+```sh
+pmtiles extract https://build.protomaps.com/20261206.pmtiles zurich.pmtiles --bbox=8.50,47.34,8.60,47.41
+```
+
 ## Downloads
 
-Download installers, including beta releases, from [GitHub Releases](https://github.com/robinbuerkli/muvuel/releases). For nightly and manual builds, download and extract the artifact for your platform from a successful [Desktop builds](https://github.com/robinbuerkli/muvuel/actions/workflows/desktop-builds.yml) run.
+Download packages, including beta releases, from [GitHub Releases](https://github.com/robinbuerkli/muvuel/releases). For nightly and manual builds, download and extract the artifact for your platform from a successful [Desktop builds](https://github.com/robinbuerkli/muvuel/actions/workflows/desktop-builds.yml) run.
 
 | Platform | Package |
 | --- | --- |
 | macOS (Apple Silicon and Intel) | Universal `.dmg` |
-| Windows x64 | NSIS `.exe` |
+| Windows x64 | NSIS installer (`*-setup.exe`) or portable `muvuel-windows-x64-portable.exe` |
 | Linux x64 | `.AppImage` |
+
+On Windows, run the portable `.exe` directly. It requires the Microsoft Edge WebView2 Runtime, which comes with Windows 11. Muvuel still saves workspace data in your Windows user profile. [Tauri’s WebView2 documentation](https://v2.tauri.app/reference/webview-versions/#webview2-windows)
 
 The macOS packages use ad-hoc signing, so Gatekeeper can show a first-launch warning. On managed Macs, use your IT team’s approved installation route. [Apple’s instructions](https://support.apple.com/en-us/102445)
 
@@ -38,12 +55,15 @@ The macOS packages use ad-hoc signing, so Gatekeeper can show a first-launch war
 | Editing | Up to **1 MiB** per draft. Larger files open read-only. |
 | Pasting | Up to **16 MiB**. Pastes over 1 MiB open in a separate read-only tab. |
 | Opening files | The former **100 MiB** file cap has been removed. **Open File** and native file drops use the same limits. |
+| CSV import | UTF-8 files up to **16 MiB**, with a **32 MiB** limit on the resulting JSON snapshot. |
+| XLSX import | Workbooks up to **16 MiB**, with a **64 MiB** expanded archive limit and a **32 MiB** JSON snapshot limit. |
 | Workspace | Up to **12** open tabs. |
-| Read-only Structure | Open read-only documents share a **256 MiB** memory budget for buffered text, indexes, and formatting checkpoints. A file over **128 MiB** opens as text. Smaller files can also open without an index when the workspace is already using memory or the JSON has many values. |
+| Read-only Structure | Read-only documents share a **256 MiB** budget for in-memory text and indexes. JSON that exceeds the budget builds a temporary disk index using about 48 bytes per value, up to 4,294,967,295 values if disk space allows. Source remains available while indexing. Large XML that exceeds the budget stays in text mode. |
 | Find | Up to **4,096** matches per batch. **Find more** continues a literal search when another batch is available. Regex search has a separate work limit and can return partial results. |
+| Map | Displays up to **800 features** and **24,000 vertices** from up to **25,000 rows**, subject to a structural work limit. Partial results are labeled. |
 | Records | Up to **300,000** matching rows. Filters can find matches beyond the first 300,000 input records. Copy is capped at **1 MiB**. Export is available for complete results. |
 
-With **Text only**, you can scroll, jump to a byte, and search for literal text. Structure, Records, syntax coloring, and formatted preview require an index.
+With **Text only**, you can scroll, jump to a byte, and search for literal text. **Disk-backed Structure** also provides the tree, breadcrumbs, and jumps from a value to its original source. Records, structured Find, syntax coloring, and formatted preview require the in-memory index. The temporary JSON index uses approximately 48 bytes per value and is released when the tab closes.
 
 ## Development
 
@@ -57,9 +77,30 @@ npm run verify
 
 Run `npm run test:desktop` to check desktop interactions and session recovery.
 
+On macOS, run the same checks against a bundled webview with an isolated test identifier.
+
+```sh
+MUVUEL_PACKAGE_TESTS=1 npm run desktop -- build --ci --debug --bundles app --config '{"identifier":"org.muvuel.smoke"}' -- --locked
+npm run test:desktop -- "$PWD/target/debug/bundle/macos/Muvuel.app/Contents/MacOS/muvuel"
+```
+
 Run the navigation benchmark with `npm run bench:navigation -- /path/to/fixture.json`. Keep the benchmark window in the foreground until it prints `NAVIGATION_BENCHMARK`. [20,000-record USGS fixture](https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson&starttime=2025-01-01&endtime=2026-01-01&eventtype=earthquake&orderby=time-asc&limit=20000) · [100 MiB fixture](https://samplefile.com/samples/document/json/)
 
+Run the packaged Map smoke test and benchmarks against the embedded desktop build.
+
+```sh
+MUVUEL_PACKAGE_TESTS=1 npm run build
+cargo build --features tauri/custom-protocol --locked
+node ui/tests/run-desktop-map.mjs target/debug/muvuel
+node ui/tests/generate-map-fixture.mjs /tmp/dense-map.geojson
+node ui/tests/run-desktop-map.mjs target/debug/muvuel /path/to/usgs.geojson /tmp/dense-map.geojson
+```
+
+Set `MUVUEL_MAP_TEST_ARCHIVE` to a local Protomaps file for the test build to include the street basemap smoke check.
+
 For Search and Records, generate both 100 MiB fixtures with `node ui/tests/analysis-fixtures.mjs /path/to/fixtures` and run the benchmark for each with `MUVUEL_BENCH_ANALYSIS=1`.
+
+Run the disk-backed backend benchmark with `cargo run --release -p muvuel-core --example disk_structure_benchmark --locked`. It streams a synthetic JSON array with 50,000,001 entries and verifies the final Structure page. Allow at least 2.5 GB of temporary space. To measure a real file, append `-- /path/to/fixture.json`.
 
 ### Large-file benchmarks
 
@@ -74,7 +115,7 @@ Muvuel backend times on Apple Silicon. The 3 GB Structure timings come from a si
 
 ## Releases
 
-Desktop builds run nightly and can also be dispatched from Actions. To cut a stable release, update `version` in `src-tauri/tauri.conf.json` and push the matching `v` tag, such as `v0.1.0`. Review the draft and its `SHA256SUMS` before publishing. A matching beta tag such as `v0.1.0-beta.1` publishes a prerelease once all three installers and the checksums are built.
+Desktop builds run nightly and can also be dispatched from Actions. To cut a stable release, update `version` in `src-tauri/tauri.conf.json` and push the matching `v` tag, such as `v0.1.0`. Review the draft and its `SHA256SUMS` before publishing. A matching beta tag such as `v0.1.0-beta.1` publishes a prerelease once all packages and checksums are ready.
 
 ## License
 
