@@ -83,6 +83,16 @@ async function benchmark() {
   const fixture = tabs()[1].querySelector('.tab-label');
   fixture.closest('.document-tab').scrollIntoView({ block: 'nearest' });
   const wide = Boolean(find('button.node-label[title="features"]'));
+  if (wide) {
+    const type = find('button[aria-label="Show type in JSON"]');
+    type.click();
+    await until(() => marker()?.querySelector('.json-key')?.textContent === '"type"' &&
+      marker()?.querySelector('.json-string')?.textContent === '"FeatureCollection"', 'the highlighted GeoJSON entry');
+    if (getComputedStyle(marker().querySelector('.json-key')).color === getComputedStyle(marker().querySelector('.json-string')).color ||
+        type.closest('.large-row').getAttribute('aria-current') !== 'true') throw new Error('Show in JSON did not link the row to its colored entry.');
+    sourcePane().click();
+    await until(() => !source(), 'structure only');
+  }
   const container = wide ? 'features' : 'records';
   const array = find(`button.node-label[title="${container}"]`);
   if (!array) throw new Error('Choose the USGS fixture or the 100 MiB records fixture.');
@@ -316,6 +326,8 @@ async function benchmarkAnalysis() {
     'selected Find result inside a collapsed record');
   key(find('.find-bar input'), 'Enter', { shiftKey: true });
   await until(() => findStatus().includes('2 of 2') && selected() === 'snow', 'wrapped previous draft match');
+  [...find('.inspector-actions').querySelectorAll('button')].find((button) => button.textContent.trim() === 'Show in JSON').click();
+  await until(() => selected() === '"🚀":"s\\u006eow snow"', 'selected editable JSON entry including its key');
   containingTable().click();
   await until(() => recordStatus().includes('1 row'), 'the containing table from the draft match');
   const divider = find('[role="separator"][aria-label="Resize records table"]');

@@ -4,10 +4,10 @@
   import type { Command } from './commands';
   import type { FindTarget } from './Find.svelte';
 
-  type Row = { id: number; label: string; kind: string; preview: string; children: number; start: number; duplicate: boolean };
+  type Row = { id: number; label: string; kind: string; preview: string; children: number; start: number; end: number; duplicate: boolean };
   type Page = { scope: Row; parent: number | null; parentOffset: number; offset: number; rows: Row[] };
   type Diagnostic = { message: string; offset: number };
-  type Source = { text: string; start: number; end: number; anchor: number; highlight_end: number | null };
+  type Source = { text: string; start: number; end: number; anchor: number; highlight_end: number | null; tokens: [number, number, string][] };
 
   let { id, bytes, view, scope, offset, position, end, match, ready, browse, locate, jump, records }: {
     id: number;
@@ -21,7 +21,7 @@
     ready: (id: number) => Promise<void>;
     browse: (scope: number, offset: number) => void;
     locate: (position: number) => void;
-    jump: (position: number) => void;
+    jump: (start: number, end: number) => void;
     records: (scope: number) => void;
   } = $props();
 
@@ -34,12 +34,13 @@
   let sourceError = $state('');
   let paging = $state(false);
   let marker = $state<HTMLElement>();
+  let jumpStart = $state<HTMLElement>();
   let structure = $state<HTMLDivElement>();
   let rowInput = $state<HTMLInputElement>();
   const page = $derived(result && 'rows' in result ? result : undefined);
   const diagnostic = $derived(result && 'diagnostic' in result ? result.diagnostic : undefined);
   const markEnd = $derived(source ? (source.highlight_end && source.highlight_end > source.anchor
-    ? source.highlight_end : source.anchor + ((source.text.codePointAt(source.anchor) ?? 0) > 0xffff ? 2 : 1)) : 0);
+    ? source.highlight_end : Math.min(source.text.length, source.anchor + ((source.text.codePointAt(source.anchor) ?? 0) > 0xffff ? 2 : 1))) : 0);
   const showSource = $derived(view !== 'tree');
   const showStructure = $derived(view !== 'source');
   const recordTarget = $derived(match?.records ?? (page?.scope.kind === 'array' ? scope : undefined));
@@ -56,8 +57,33 @@
   function previousBranch() { if (!previousBranchUnavailable() && page) browse(scope, Math.max(0, page.offset - page.rows.length)); }
   function nextBranch() { if (!nextBranchUnavailable() && page) browse(scope, page.offset + page.rows.length); }
   function goToParent() { if (!parentUnavailable() && page?.parent != null) browse(page.parent, page.parentOffset); }
-  function showBranch() { if (!branchUnavailable() && page) jump(page.scope.start); }
-  function showDiagnostic() { if (diagnostic) jump(diagnostic.offset); }
+  function scrollToJump() {
+    if (marker?.classList.contains('range')) jumpStart?.scrollIntoView({ block: 'center' });
+    else marker?.scrollIntoView({ block: 'nearest' });
+  }
+
+  function showRow(row: Row) {
+    if (sourcePosition === row.start && position === row.start && end === row.end) scrollToJump();
+    jump(row.start, row.end);
+  }
+
+  function isShown(row: Row) { return showSource && position === row.start && end === row.end; }
+  function showBranch() { if (!branchUnavailable() && page) showRow(page.scope); }
+  function showDiagnostic() { if (diagnostic) jump(diagnostic.offset, diagnostic.offset); }
+
+  function sourcePieces(page: Source, start: number, end: number) {
+    const pieces: { text: string; kind?: string }[] = [];
+    let cursor = start;
+    for (const [from, to, kind] of page.tokens) {
+      if (from >= end || cursor >= end) break;
+      if (to <= cursor) continue;
+      if (cursor < from) pieces.push({ text: page.text.slice(cursor, from) });
+      pieces.push({ text: page.text.slice(Math.max(cursor, from), Math.min(to, end)), kind });
+      cursor = to;
+    }
+    if (cursor < end) pieces.push({ text: page.text.slice(cursor, end) });
+    return pieces;
+  }
 
   const commands: Command[] = [
     { id: 'previous-source-page', label: 'Previous JSON Page', aliases: ['previous source page'], disabled: previousSourceUnavailable, run: previousSource },
@@ -120,15 +146,15 @@
     return () => { current = false; };
   });
 
-  $effect(() => {
-    marker?.scrollIntoView({ block: 'nearest' });
-  });
+  $effect(scrollToJump);
 
   $effect(() => {
     const node = match?.node;
     if (node !== undefined) structure?.querySelector('[data-node="' + node + '"]')?.scrollIntoView({ block: 'nearest' });
   });
 </script>
+
+{#snippet codePieces(page: Source, start: number, end: number)}{#each sourcePieces(page, start, end) as piece}{#if piece.kind}<span class={'json-' + piece.kind}>{piece.text}</span>{:else}{piece.text}{/if}{/each}{/snippet}
 
 <main class="workbench" class:split={view === 'split' && loaded}>
   {#if failure}
@@ -140,13 +166,16 @@
       <section class="pane source-pane" aria-label="Read-only JSON" tabindex="-1">
         <div class="pane-head">
           <h2>JSON</h2>
-          {#if source}<span>Bytes {(source.start + 1).toLocaleString()}–{source.end.toLocaleString()} of {bytes.toLocaleString()}</span>{/if}
+          {#if source}<span>
+            {#if end !== undefined && end > source.end && sourcePosition === position}Selection continues · {/if}
+            Bytes {(source.start + 1).toLocaleString()}–{source.end.toLocaleString()} of {bytes.toLocaleString()}
+          </span>{/if}
         </div>
         {#if sourceError}
           <div class="empty" role="alert">{sourceError}</div>
         {:else if source}
           {#key source}
-            <pre class="large-source" tabindex="-1"><code>{source.text.slice(0, source.anchor)}<mark bind:this={marker}>{source.text.slice(source.anchor, markEnd)}</mark>{source.text.slice(markEnd)}</code></pre>
+            <pre class="large-source" tabindex="-1"><code>{@render codePieces(source, 0, source.anchor)}<mark class:range={source.highlight_end !== null && source.highlight_end > source.anchor} bind:this={marker}><span class="jump-start" bind:this={jumpStart} aria-hidden="true"></span>{@render codePieces(source, source.anchor, markEnd)}</mark>{@render codePieces(source, markEnd, source.text.length)}</code></pre>
           {/key}
           <nav class="page-nav" aria-label="JSON pages">
             <button type="button" disabled={Boolean(previousSourceUnavailable())} onclick={previousSource}>Previous</button>
@@ -176,7 +205,7 @@
             {#if page.parent !== null}
               <button type="button" disabled={Boolean(parentUnavailable())} onclick={goToParent}>Parent</button>
             {/if}
-            <code class:matched={match?.node === page.scope.id} title={page.scope.label}>{page.scope.label}</code>
+            <code class:matched={match?.node === page.scope.id || isShown(page.scope)} title={page.scope.label}>{page.scope.label}</code>
             <button type="button" disabled={Boolean(branchUnavailable())} onclick={showBranch}>Show in JSON</button>
             {#if recordTarget !== undefined}
               {@const array = recordTarget}
@@ -193,8 +222,8 @@
                 <div class="leaf-value"><code>{page.scope.preview}</code></div>
               {:else}
                 {#each page.rows as row (row.id)}
-                  <div class="large-row" class:matched={match?.node === row.id} data-node={row.id}
-                    aria-current={match?.node === row.id ? 'true' : undefined}>
+                  {@const marked = match?.node === row.id || isShown(row)}
+                  <div class="large-row" class:matched={marked} data-node={row.id} aria-current={marked ? 'true' : undefined}>
                     {#if row.children > 0}
                       <button type="button" class="node-label" title={row.label} disabled={paging}
                         onclick={() => browse(row.id, 0)}>› {row.label || '""'}</button>
@@ -209,7 +238,7 @@
                         <span class="table-icon" aria-hidden="true"></span>
                       </button>
                     {/if}
-                    <button type="button" class="row-source" aria-label={`Show ${row.label || 'empty key'} in JSON`} onclick={() => jump(row.start)}>JSON</button>
+                    <button type="button" class="row-source" aria-label={`Show ${row.label || 'empty key'} in JSON`} onclick={() => showRow(row)}>JSON</button>
                   </div>
                 {/each}
               {/if}
@@ -237,7 +266,13 @@
 
 <style>
   .large-source { flex: 1; min-height: 0; margin: 0; padding: 12px 16px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.72 var(--mono); }
-  mark { background: var(--highlight); color: var(--text); }
+  mark { background: var(--highlight); color: inherit; }
+  mark.range { box-shadow: inset 0 -1px var(--accent); }
+  .jump-start { display: inline-block; width: 0; height: 1em; vertical-align: text-bottom; }
+  .large-source :global(.json-key) { color: var(--key); }
+  .large-source :global(.json-string) { color: var(--string); }
+  .large-source :global(.json-number) { color: var(--number); }
+  .large-source :global(.json-literal) { color: var(--literal); }
   .page-nav, .large-row { display: flex; align-items: center; gap: 8px; padding: 4px 12px; }
   .page-nav { min-height: 40px; border-top: 1px solid var(--line); }
   .page-nav code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

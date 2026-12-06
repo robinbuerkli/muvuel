@@ -3,10 +3,10 @@ import { test } from 'node:test';
 import { pointer, visibleRows, type Node } from '../src/tree.ts';
 
 const nodes: Node[] = [
-  { parent: null, next: 4, depth: 0, label: 'root', kind: 'object', preview: '{2}', children: 2, start: 0, end: 24, duplicate: false },
-  { parent: 0, next: 3, depth: 1, label: 'a/b', kind: 'object', preview: '{1}', children: 1, start: 7, end: 15, duplicate: false },
-  { parent: 1, next: 3, depth: 2, label: '~', kind: 'number', preview: '1', children: 0, start: 12, end: 13, duplicate: false },
-  { parent: 0, next: 4, depth: 1, label: 'x', kind: 'null', preview: 'null', children: 0, start: 20, end: 24, duplicate: false },
+  { parent: null, next: 4, depth: 0, label: 'root', kind: 'object', preview: '{2}', children: 2, entryStart: 0, start: 0, end: 24, duplicate: false },
+  { parent: 0, next: 3, depth: 1, label: 'a/b', kind: 'object', preview: '{1}', children: 1, entryStart: 1, start: 7, end: 15, duplicate: false },
+  { parent: 1, next: 3, depth: 2, label: '~', kind: 'number', preview: '1', children: 0, entryStart: 8, start: 12, end: 13, duplicate: false },
+  { parent: 0, next: 4, depth: 1, label: 'x', kind: 'null', preview: 'null', children: 0, entryStart: 16, start: 20, end: 24, duplicate: false },
 ];
 
 test('navigation skips collapsed subtrees', () => {

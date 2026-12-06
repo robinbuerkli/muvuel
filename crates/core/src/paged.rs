@@ -37,6 +37,16 @@ struct Entry {
     records: bool,
 }
 
+impl Entry {
+    fn entry_start(&self) -> u32 {
+        if self.key.1 == 0 {
+            self.start
+        } else {
+            self.key.0
+        }
+    }
+}
+
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Kind {
@@ -66,6 +76,7 @@ struct Row {
     preview: String,
     children: u32,
     start: u32,
+    end: u32,
     duplicate: bool,
 }
 
@@ -76,6 +87,7 @@ pub struct SourcePage {
     end: usize,
     anchor: usize,
     highlight_end: Option<usize>,
+    tokens: Vec<(usize, usize, &'static str)>,
 }
 
 impl PagedJson {
@@ -142,11 +154,54 @@ impl PagedJson {
                 let last = self.source.ceil_char_boundary(last.clamp(position, end));
                 self.source[start..last].encode_utf16().count()
             }),
+            tokens: self
+                .index
+                .as_ref()
+                .map(|index| index.source_tokens(&self.source, start, end))
+                .unwrap_or_default(),
         }
     }
 }
 
 impl Index {
+    fn source_tokens(
+        &self,
+        source: &str,
+        start: usize,
+        end: usize,
+    ) -> Vec<(usize, usize, &'static str)> {
+        // Entries follow source order. The preceding entry can straddle the page boundary.
+        let first = self
+            .entries
+            .partition_point(|entry| entry.entry_start() as usize <= start);
+        let mut tokens = Vec::new();
+        let mut byte = start;
+        let mut offset = 0;
+        let mut push = |from: u32, to: u32, class| {
+            let from = (from as usize).max(start);
+            let to = (to as usize).min(end);
+            if from < to {
+                let from_offset = offset + source[byte..from].encode_utf16().count();
+                offset = from_offset + source[from..to].encode_utf16().count();
+                byte = to;
+                tokens.push((from_offset, offset, class));
+            }
+        };
+        for entry in &self.entries[first.saturating_sub(1)..] {
+            if entry.entry_start() as usize >= end {
+                break;
+            }
+            push(entry.key.0, entry.key.1, "key");
+            match entry.kind {
+                Kind::String => push(entry.start, entry.end, "string"),
+                Kind::Number => push(entry.start, entry.end, "number"),
+                Kind::Boolean | Kind::Null => push(entry.start, entry.end, "literal"),
+                Kind::Array | Kind::Object => {}
+            }
+        }
+        tokens
+    }
+
     fn build(source: &str) -> Result<Self, Diagnostic> {
         validate_whitespace(source, false)?;
         let parsed = strict_ast(source, false)?;
@@ -249,7 +304,8 @@ impl Index {
             kind: entry.kind,
             preview,
             children,
-            start: entry.start,
+            start: entry.entry_start(),
+            end: entry.end,
             duplicate: entry.duplicate,
         }
     }
@@ -298,5 +354,42 @@ mod tests {
         let second = document.source_page(first.end);
         assert_eq!(first.text + &second.text, source);
         assert_eq!(second.anchor, 0);
+    }
+
+    #[test]
+    fn clips_source_colors_and_selection_at_page_boundaries() {
+        let source = format!(
+            r#"{{"name":"{}🚀tail","n":42,"ok":true}}"#,
+            "x".repeat(PAGE_BYTES - 10)
+        );
+        let document = PagedJson::new(source.clone());
+        let page = document.page(0, 0).unwrap();
+        let name = &page.rows[0];
+        assert_eq!(
+            &source[name.start as usize..name.start as usize + 7],
+            r#""name":"#
+        );
+        let first = document.source_range(name.start as usize, Some(name.end as usize));
+        assert_eq!(first.anchor, 1);
+        assert_eq!(first.highlight_end, Some(first.text.encode_utf16().count()));
+        assert_eq!(first.tokens, [(1, 7, "key"), (8, PAGE_BYTES + 1, "string")]);
+
+        let next = document.source_page(first.end);
+        let text: Vec<_> = next.text.encode_utf16().collect();
+        let tokens: Vec<_> = next
+            .tokens
+            .iter()
+            .map(|&(start, end, kind)| (String::from_utf16(&text[start..end]).unwrap(), kind))
+            .collect();
+        assert_eq!(
+            tokens,
+            [
+                (r#"tail""#.into(), "string"),
+                (r#""n""#.into(), "key"),
+                ("42".into(), "number"),
+                (r#""ok""#.into(), "key"),
+                ("true".into(), "literal")
+            ]
+        );
     }
 }

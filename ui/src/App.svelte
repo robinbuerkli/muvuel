@@ -506,7 +506,7 @@
     catch { error = 'Clipboard access failed.'; }
   }
 
-  function showSelected() { if (selected) return jump(selected.start, selected.end); }
+  function showSelected() { if (selected) return jump(selected.entryStart, selected.end); }
   function showDiagnostic() { if (diagnostic) return jump(diagnostic.offset); }
   function copyValue() { if (selected) return copy(active.source.slice(selected.start, selected.end)); }
   function copyPointer() { if (path !== null) return copy(path); }
@@ -709,7 +709,7 @@
           match={selectedMatch}
           browse={(scope, offset) => { foundNode = undefined; active.scope = scope; active.page = offset; changed(); }}
           locate={(position) => { highlight = undefined; active.cursor = position; changed(); }}
-          jump={(position) => { highlight = undefined; active.cursor = position; if (active.view === 'tree') changeView('split'); else changed(); }}
+          jump={revealRange}
           records={openRecords} />
       {/key}
     {:else}

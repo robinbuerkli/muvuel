@@ -25,6 +25,7 @@ pub struct Node {
     pub kind: &'static str,
     pub preview: String,
     pub children: usize,
+    pub entry_start: usize,
     pub start: usize,
     pub end: usize,
     pub duplicate: bool,
@@ -50,7 +51,7 @@ pub fn inspect(source: &str) -> Result<Vec<Node>, Diagnostic> {
     if let Some(root) = parsed.value.as_ref() {
         append(
             root,
-            "root".into(),
+            ("root".into(), None),
             None,
             false,
             source,
@@ -127,7 +128,7 @@ fn validate_whitespace(source: &str, editor: bool) -> Result<Vec<(usize, usize)>
 
 fn append(
     value: &Value<'_>,
-    label: String,
+    (label, key_start): (String, Option<usize>),
     parent: Option<usize>,
     duplicate: bool,
     source: &str,
@@ -176,6 +177,7 @@ fn append(
         kind,
         preview,
         children,
+        entry_start: key_start.map_or(start, to_utf16),
         start,
         end: to_utf16(range.end),
         duplicate,
@@ -195,7 +197,7 @@ fn append(
                 let key = property.name.as_str();
                 append(
                     &property.value,
-                    key.into(),
+                    (key.into(), Some(property.name.range().start)),
                     Some(index),
                     repeated.contains(key),
                     source,
@@ -208,7 +210,7 @@ fn append(
             for (child, value) in array.elements.iter().enumerate() {
                 append(
                     value,
-                    child.to_string(),
+                    (child.to_string(), None),
                     Some(index),
                     false,
                     source,

@@ -6,6 +6,7 @@ export interface Node {
   kind: 'object' | 'array' | 'string' | 'number' | 'boolean' | 'null';
   preview: string;
   children: number;
+  entryStart: number;
   start: number;
   end: number;
   duplicate: boolean;
