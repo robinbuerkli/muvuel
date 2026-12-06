@@ -1,0 +1,353 @@
+use super::{Kind, PagedJson};
+use crate::{MAX_BYTES, offset_to_utf16};
+use memchr::{memchr, memmem::Finder};
+use regex::{Regex, RegexBuilder};
+use serde::{Deserialize, Serialize};
+
+const MATCH_LIMIT: usize = 4096;
+const CHUNK: usize = 256 * 1024;
+const REGEX_BYTES: usize = 16 * MAX_BYTES;
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FindOptions {
+    term: String,
+    scope: Scope,
+    case_sensitive: bool,
+    regex: bool,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Scope {
+    Both,
+    Keys,
+    Values,
+    Source,
+}
+
+#[derive(Default, Serialize)]
+pub struct FindResult {
+    matches: Vec<[usize; 2]>,
+    partial: bool,
+    raw: bool,
+}
+
+pub fn find_draft(
+    source: String,
+    options: &FindOptions,
+    cancelled: impl Fn() -> bool,
+) -> Result<FindResult, String> {
+    if source.len() > MAX_BYTES {
+        return Err("This draft exceeds the editable size limit.".into());
+    }
+    let document = PagedJson::new(source);
+    let mut result = document.find(options, cancelled)?;
+    // Matches are disjoint and ordered, so convert them in a single pass.
+    let mut last = 0;
+    let mut utf16 = 0;
+    for range in &mut result.matches {
+        for offset in range {
+            utf16 += offset_to_utf16(&document.source[last..*offset], *offset - last);
+            last = *offset;
+            *offset = utf16;
+        }
+    }
+    Ok(result)
+}
+
+impl PagedJson {
+    pub fn find(
+        &self,
+        options: &FindOptions,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<FindResult, String> {
+        let matcher = Matcher::new(options)?;
+        let mut scan = Scan {
+            matcher,
+            result: FindResult::default(),
+            regex_bytes: REGEX_BYTES,
+            cancelled,
+        };
+        let index = self.index.as_ref().ok();
+        scan.result.raw = index.is_none() || matches!(options.scope, Scope::Source);
+        if scan.result.raw {
+            scan.token(&self.source, 0, false);
+        } else if let Some(index) = index {
+            for entry in &index.entries {
+                let (start, end) = (entry.key.0 as usize, entry.key.1 as usize);
+                if end != 0
+                    && !matches!(options.scope, Scope::Values)
+                    && !scan.token(&self.source[start..end], start, true)
+                {
+                    break;
+                }
+                if !matches!(options.scope, Scope::Keys)
+                    && !matches!(entry.kind, Kind::Array | Kind::Object)
+                    && !scan.token(
+                        &self.source[entry.start as usize..entry.end as usize],
+                        entry.start as usize,
+                        matches!(entry.kind, Kind::String),
+                    )
+                {
+                    break;
+                }
+            }
+        }
+        Ok(scan.result)
+    }
+}
+
+enum Matcher<'a> {
+    Literal(Finder<'a>, usize),
+    Folded(Regex, usize),
+    Pattern(Regex),
+}
+
+impl<'a> Matcher<'a> {
+    fn new(options: &'a FindOptions) -> Result<Self, String> {
+        let term = &options.term;
+        if term.is_empty() || term.len() > 512 {
+            return Err("Enter a search term up to 512 UTF-8 bytes.".into());
+        }
+        if !options.regex && options.case_sensitive {
+            return Ok(Self::Literal(Finder::new(term.as_bytes()), term.len()));
+        }
+        let pattern = if options.regex {
+            term.clone()
+        } else {
+            regex::escape(term)
+        };
+        let pattern = RegexBuilder::new(&pattern)
+            .case_insensitive(!options.case_sensitive)
+            .size_limit(512 * 1024)
+            .dfa_size_limit(512 * 1024)
+            .nest_limit(32)
+            .build()
+            .map_err(|error| error.to_string())?;
+        Ok(if options.regex {
+            Self::Pattern(pattern)
+        } else {
+            Self::Folded(pattern, 4 * term.chars().count())
+        })
+    }
+}
+
+struct Scan<'a, F> {
+    matcher: Matcher<'a>,
+    result: FindResult,
+    regex_bytes: usize,
+    cancelled: F,
+}
+
+impl<F: Fn() -> bool> Scan<'_, F> {
+    fn token(&mut self, raw: &str, base: usize, quoted: bool) -> bool {
+        if (self.cancelled)() {
+            self.result.partial = true;
+            return false;
+        }
+        let mut escaped = None;
+        let (text, base) = if quoted {
+            let inner = &raw[1..raw.len() - 1];
+            if memchr(b'\\', inner.as_bytes()).is_none() {
+                (std::borrow::Cow::Borrowed(inner), base + 1)
+            } else if raw.len() <= MAX_BYTES
+                && let Some(decoded) = super::decode_string(raw)
+            {
+                escaped = Some(EscapedOffsets::new(inner));
+                (decoded, base + 1)
+            } else {
+                // shortcut: bound decoding memory until long escaped tokens are streamed.
+                self.result.partial = true;
+                return true;
+            }
+        } else {
+            (std::borrow::Cow::Borrowed(raw), base)
+        };
+
+        let result = &mut self.result;
+        let mut add = |start, end| {
+            if result.matches.len() == MATCH_LIMIT || (self.cancelled)() {
+                result.partial = true;
+                return false;
+            }
+            let [start, end] = escaped.as_mut().map_or([start, end], |offsets| {
+                [offsets.advance(start), offsets.advance(end)]
+            });
+            result.matches.push([base + start, base + end]);
+            true
+        };
+
+        let overlap = match &self.matcher {
+            Matcher::Pattern(regex) => {
+                if text.len() > MAX_BYTES {
+                    self.result.partial = true;
+                    return true;
+                }
+                let mut hits = regex.find_iter(&text);
+                let mut offset = 0;
+                loop {
+                    let work = (text.len() - offset).max(1);
+                    if work > self.regex_bytes || (self.cancelled)() {
+                        result.partial = true;
+                        return false;
+                    }
+                    self.regex_bytes -= work;
+                    let Some(found) = hits.next() else {
+                        return true;
+                    };
+                    if !add(found.start(), found.end()) {
+                        return false;
+                    }
+                    offset = found.end();
+                }
+            }
+            Matcher::Literal(_, overlap) | Matcher::Folded(_, overlap) => *overlap,
+        };
+        let mut cursor = 0;
+        while cursor < text.len() {
+            if (self.cancelled)() {
+                self.result.partial = true;
+                return false;
+            }
+            let limit = text.ceil_char_boundary((cursor + CHUNK).min(text.len()));
+            let end = text.ceil_char_boundary((limit + overlap).min(text.len()));
+            let window = &text[cursor..end];
+            let mut consumed = limit;
+            let mut save = |start, end| {
+                consumed = consumed.max(cursor + end);
+                add(cursor + start, cursor + end)
+            };
+            let completed = match &self.matcher {
+                Matcher::Literal(finder, len) => finder
+                    .find_iter(window.as_bytes())
+                    .take_while(|&start| cursor + start < limit)
+                    .all(|start| save(start, start + len)),
+                Matcher::Folded(regex, _) => regex
+                    .find_iter(window)
+                    .take_while(|hit| cursor + hit.start() < limit)
+                    .all(|hit| save(hit.start(), hit.end())),
+                Matcher::Pattern(_) => unreachable!(),
+            };
+            if !completed {
+                return false;
+            }
+            cursor = consumed;
+        }
+        true
+    }
+}
+
+struct EscapedOffsets<'a> {
+    raw: &'a str,
+    original: usize,
+    decoded: usize,
+}
+
+impl<'a> EscapedOffsets<'a> {
+    fn new(raw: &'a str) -> Self {
+        Self {
+            raw,
+            original: 0,
+            decoded: 0,
+        }
+    }
+
+    fn advance(&mut self, target: usize) -> usize {
+        while self.decoded < target {
+            let rest = &self.raw[self.original..];
+            let head = rest
+                .chars()
+                .next()
+                .expect("decoded positions are in the string");
+            let (original, decoded) = if head != '\\' {
+                (head.len_utf8(), head.len_utf8())
+            } else if rest.as_bytes()[1] != b'u' {
+                (2, 1)
+            } else {
+                let code = u16::from_str_radix(&rest[2..6], 16).expect("validated escape");
+                if (0xd800..=0xdbff).contains(&code) {
+                    (12, 4)
+                } else {
+                    (
+                        6,
+                        char::from_u32(u32::from(code))
+                            .expect("validated escape")
+                            .len_utf8(),
+                    )
+                }
+            };
+            self.original += original;
+            self.decoded += decoded;
+        }
+        self.original
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn options(term: &str) -> FindOptions {
+        FindOptions {
+            term: term.into(),
+            scope: Scope::Both,
+            case_sensitive: true,
+            regex: false,
+        }
+    }
+
+    #[test]
+    fn reveals_decoded_and_duplicate_occurrences_in_source_order() {
+        let doc = PagedJson::new(
+            r#"{"snow":"s\u006eow🚀","snow":"snow","rocket":"\uD83D\uDE80"}"#.into(),
+        );
+        let result = doc.find(&options("snow"), || false).unwrap();
+        assert_eq!(
+            result.matches.map_slices(&doc.source),
+            ["snow", r"s\u006eow", "snow", "snow"]
+        );
+        let result = doc.find(&options("🚀"), || false).unwrap();
+        assert_eq!(
+            result.matches.map_slices(&doc.source),
+            ["🚀", r"\uD83D\uDE80"]
+        );
+    }
+
+    #[test]
+    fn handles_raw_source_and_regex_errors_and_utf16() {
+        let mut query = options("(?m)^");
+        query.regex = true;
+        let invalid = find_draft("🚀not json\nstill invalid".into(), &query, || false).unwrap();
+        assert!(invalid.raw);
+        assert_eq!(invalid.matches, [[0, 0], [11, 11]]);
+        query.term = "[".into();
+        assert!(find_draft("42".into(), &query, || false).is_err());
+    }
+
+    #[test]
+    fn crosses_cancellation_boundaries_and_reports_caps() {
+        let doc = PagedJson::new(format!("\"{}needle here\"", "x".repeat(CHUNK - 2)));
+        let mut query = options("needle");
+        for sensitive in [true, false] {
+            query.case_sensitive = sensitive;
+            let result = doc.find(&query, || false).unwrap();
+            assert_eq!(result.matches.map_slices(&doc.source), ["needle"]);
+        }
+        query.term = "x".into();
+        assert!(doc.find(&query, || false).unwrap().partial);
+        assert!(doc.find(&query, || true).unwrap().partial);
+    }
+
+    trait MatchSlices {
+        fn map_slices<'a>(&self, source: &'a str) -> Vec<&'a str>;
+    }
+
+    impl MatchSlices for [[usize; 2]] {
+        fn map_slices<'a>(&self, source: &'a str) -> Vec<&'a str> {
+            self.iter()
+                .map(|&[start, end]| &source[start..end])
+                .collect()
+        }
+    }
+}

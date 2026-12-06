@@ -6,19 +6,21 @@
   type Row = { id: number; label: string; kind: string; preview: string; children: number; start: number; duplicate: boolean };
   type Page = { scope: Row; parent: number | null; parentOffset: number; offset: number; rows: Row[] };
   type Diagnostic = { message: string; offset: number };
-  type Source = { text: string; start: number; end: number; anchor: number };
+  type Source = { text: string; start: number; end: number; anchor: number; highlight_end: number | null };
 
-  let { id, bytes, view, scope, offset, position, ready, browse, locate, jump }: {
+  let { id, bytes, view, scope, offset, position, end, ready, browse, locate, jump, records }: {
     id: number;
     bytes: number;
     view: 'source' | 'split' | 'tree';
     scope: number;
     offset: number;
     position: number;
+    end?: number;
     ready: (id: number) => Promise<void>;
     browse: (scope: number, offset: number) => void;
     locate: (position: number) => void;
     jump: (position: number) => void;
+    records: (scope: number) => void;
   } = $props();
 
   let loaded = $state(false);
@@ -33,7 +35,8 @@
   let rowInput = $state<HTMLInputElement>();
   const page = $derived(result && 'rows' in result ? result : undefined);
   const diagnostic = $derived(result && 'diagnostic' in result ? result.diagnostic : undefined);
-  const markLength = $derived((source?.text.codePointAt(source.anchor) ?? 0) > 0xffff ? 2 : 1);
+  const markEnd = $derived(source ? (source.highlight_end && source.highlight_end > source.anchor
+    ? source.highlight_end : source.anchor + ((source.text.codePointAt(source.anchor) ?? 0) > 0xffff ? 2 : 1)) : 0);
   const showSource = $derived(view !== 'tree');
   const showStructure = $derived(view !== 'source');
   const sourceUnavailable = () => showSource && source && sourcePosition === position && !sourceError ? undefined : 'Open Source and wait for its page.';
@@ -64,6 +67,7 @@
   ];
 
   export function getCommands() { return commands; }
+  export function recordScope() { return !branchUnavailable() && page?.scope.kind === 'array' ? scope : undefined; }
 
   function goToChild(event: SubmitEvent) {
     event.preventDefault();
@@ -98,7 +102,7 @@
 
   $effect(() => {
     if (!loaded || !showSource) return;
-    const query = { id, position };
+    const query = { id, position, end };
     let current = true;
     sourceError = '';
     void invoke<Source>('large_source', query).then((next) => {
@@ -133,7 +137,7 @@
           <div class="empty" role="alert">{sourceError}</div>
         {:else if source}
           {#key source}
-            <pre class="large-source" tabindex="-1"><code>{source.text.slice(0, source.anchor)}<mark bind:this={marker}>{source.text.slice(source.anchor, source.anchor + markLength)}</mark>{source.text.slice(source.anchor + markLength)}</code></pre>
+            <pre class="large-source" tabindex="-1"><code>{source.text.slice(0, source.anchor)}<mark bind:this={marker}>{source.text.slice(source.anchor, markEnd)}</mark>{source.text.slice(markEnd)}</code></pre>
           {/key}
           <nav class="page-nav" aria-label="Source pages">
             <button type="button" disabled={Boolean(previousSourceUnavailable())} onclick={previousSource}>Previous</button>
@@ -165,6 +169,9 @@
             {/if}
             <code title={page.scope.label}>{page.scope.label}</code>
             <button type="button" disabled={Boolean(branchUnavailable())} onclick={showBranch}>Show in source</button>
+            {#if page.scope.kind === 'array'}
+              <button type="button" disabled={Boolean(branchUnavailable())} onclick={() => records(scope)}>Open records table</button>
+            {/if}
           </nav>
           {#key page}
             <div class="tree-scroll" aria-busy={paging} tabindex="-1">
@@ -181,6 +188,9 @@
                     {/if}
                     <span class={`node-value ${row.kind}`} title={row.preview}>{row.preview}</span>
                     {#if row.duplicate}<span class="duplicate">duplicate</span>{/if}
+                    {#if row.kind === 'array'}
+                      <button type="button" aria-label={'Open records table for ' + row.label} onclick={() => records(row.id)}>Table</button>
+                    {/if}
                     <button type="button" class="row-source" aria-label={`Show ${row.label || 'empty key'} in source`} onclick={() => jump(row.start)}>Source</button>
                   </div>
                 {/each}

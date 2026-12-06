@@ -2123,6 +2123,8 @@ name = "muvuel-core"
 version = "0.1.0"
 dependencies = [
  "jsonc-parser",
+ "memchr",
+ "regex",
  "serde",
 ]
 

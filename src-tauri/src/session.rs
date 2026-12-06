@@ -35,6 +35,23 @@ struct Tab {
     scope: u32,
     #[serde(default)]
     page: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    find: Option<muvuel_core::FindOptions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    table: Option<TableState>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct TableState {
+    open: bool,
+    query: muvuel_core::TableQuery,
+    named: Vec<SavedQuery>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct SavedQuery {
+    name: String,
+    query: muvuel_core::TableQuery,
 }
 
 #[derive(Deserialize, Serialize)]

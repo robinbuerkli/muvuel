@@ -1,4 +1,6 @@
+import { invoke } from '@tauri-apps/api/core';
 import { emit } from '@tauri-apps/api/event';
+import { EditorView } from '@codemirror/view';
 
 const trials = 20;
 const warmups = 3;
@@ -178,8 +180,133 @@ async function benchmark() {
   return { fixture: fixture.title, firstOpenMs: Number(firstOpenMs.toFixed(1)), webview: navigator.userAgent, results };
 }
 
+function setField(element, value) {
+  element.value = value;
+  element.dispatchEvent(new Event(element.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
+}
+
+async function benchmarkAnalysis() {
+  await until(() => open() && !open().disabled, 'the workbench');
+  open().click();
+  await until(() => inBranch('root'), 'read-only document');
+  const wide = Boolean(find('button[aria-label="Open records table for records"]'));
+  const statusOf = (selector) => find(selector + ' [role="status"]')?.textContent ?? '';
+  const findStatus = () => statusOf('.find-bar');
+  const recordStatus = () => statusOf('.records-head');
+  const recordRows = () => [...document.querySelectorAll('.records-scroll tbody tr')];
+  let nextRow = 0;
+  const jump = async (workload) => {
+    const previous = marker();
+    const row = tree().querySelectorAll('.row-source')[nextRow];
+    nextRow = 1 - nextRow;
+    return measure(() => row.click(), () => marker() && marker() !== previous, 'a source jump during ' + workload);
+  };
+  const results = [await sample('Idle source jump', () => jump('idle browsing'))];
+
+  key(document.activeElement, 'f', { metaKey: mac, ctrlKey: !mac });
+  await until(() => find('.find-bar input') === document.activeElement, 'focused Find');
+  const submitFind = (term) => {
+    setField(find('.find-bar input'), term);
+    find('.find-bar').requestSubmit();
+  };
+  submitFind('muvuel-bench-rare');
+  await until(() => findStatus().includes('1 of 1') && marker()?.textContent === 'muvuel-bench-rare', 'a rare match outside the initial source page');
+  submitFind('muvuel-bench-cancel');
+  await until(() => find('.find-bar')?.textContent.includes('Cancel'), 'a cancellable Find job');
+  [...find('.find-bar').querySelectorAll('button')].find((button) => button.textContent === 'Cancel').click();
+  await until(() => findStatus().includes('Search cancelled'), 'cancelled Find');
+  const findTimes = [];
+  const searchPalette = [];
+  results.push(await sample('Source jump while starting Find', async (trial) => {
+    const start = performance.now();
+    submitFind('muvuel-bench-absent-' + trial);
+    const navigation = await jump('Find');
+    const timings = wide ? await paletteTrial() : undefined;
+    await until(() => findStatus().includes('0 matches'), 'a complete no-match scan');
+    if (trial >= warmups) {
+      findTimes.push(performance.now() - start);
+      if (timings) searchPalette.push(timings);
+    }
+    return navigation;
+  }));
+  results.push(summarize('Find no-match completion', findTimes));
+  if (wide) results.push(...paletteResults(searchPalette, ' during Find'));
+  key(find('.find-bar input'), 'Escape');
+
+  if (wide) {
+    find('button[aria-label="Open records table for records"]').click();
+    await until(() => recordRows().length === 50 && recordStatus().includes('100,000'), 'the first record page');
+    find('nav[aria-label="Record pages"] button:last-child').click();
+    await until(() => find('button[aria-label="Show record 50"]'), 'the next record page');
+    const filter = find('form[aria-label="Filter records"]');
+    setField(filter.querySelector('[aria-label="Filter field"]'), '/status');
+    setField(filter.querySelector('select'), 'greaterEqual');
+    const filtered = [];
+    results.push(await sample('Source jump while starting a typed filter', async (trial) => {
+      const reset = find('button[title="Remove this filter"]');
+      if (reset) {
+        reset.click();
+        await until(() => recordStatus().includes('100,000'), 'the unfiltered table');
+      }
+      setField(filter.querySelector('[aria-label="Filter operand"]'), '500');
+      const start = performance.now();
+      filter.requestSubmit();
+      const navigation = await jump('filtering');
+      await until(() => recordStatus().includes('50,000'), 'the typed filter result');
+      if (trial >= warmups) filtered.push(performance.now() - start);
+      return navigation;
+    }));
+    results.push(summarize('Typed filter first page and final count', filtered));
+    const sort = find('form[aria-label="Sort records"]');
+    setField(sort.querySelector('input'), '/n');
+    const sorted = [];
+    results.push(await sample('Source jump while starting a sort', async (trial) => {
+      const descending = trial % 2 === 0;
+      const direction = sort.querySelector('select');
+      const option = [...direction.options].find((option) => option.textContent === (descending ? 'Descending' : 'Ascending'));
+      setField(direction, option.value);
+      const start = performance.now();
+      sort.requestSubmit();
+      const navigation = await jump('sorting');
+      const record = descending ? '99999' : '1';
+      await until(() => recordRows()[0]?.querySelector('th button')?.getAttribute('aria-label') === 'Show record ' + record, 'the sorted records');
+      if (trial >= warmups) sorted.push(performance.now() - start);
+      return navigation;
+    }));
+    results.push(summarize('Stable sort first page and final count', sorted));
+    const initial = tabs()[0].querySelector('.tab-label');
+    const fixture = tabs()[1].querySelector('.tab-label');
+    initial.click();
+    await until(() => find('.cm-editor') && !find('.records-panel'), 'independent scratch tab');
+    fixture.click();
+    await until(() => recordStatus().includes('50,000') && recordRows().length === 50, 'restored table for original tab');
+    await until(() => find('.save-status')?.textContent === 'Saved locally', 'the saved workspace');
+    const workspace = await invoke('load_session');
+    const saved = workspace.tabs.find((tab) => tab.table);
+    if (saved?.table.query.sort?.field[0] !== 'n' || saved?.table.query.filters[0]?.operand !== '500'
+      || saved.find?.term !== 'muvuel-bench-absent-22') throw new Error('Saved analysis settings did not round trip.');
+  }
+  const fixture = tabs()[1].querySelector('.tab-label').title;
+  const files = new DataTransfer();
+  files.items.add(new File(['{\r\n  "🚀":"s\\u006eow snow"\r\n}'], 'Find example.json'));
+  window.dispatchEvent(new DragEvent('drop', { dataTransfer: files }));
+  await until(() => document.querySelector('h1')?.textContent === 'Find example.json' && find('.cm-editor'), 'CRLF draft');
+  key(document.activeElement, 'f', { metaKey: mac, ctrlKey: !mac });
+  await until(() => find('.find-bar input') === document.activeElement, 'draft Find');
+  submitFind('snow');
+  const selected = () => {
+    const view = EditorView.findFromDOM(find('.cm-editor'));
+    const { from, to } = view.state.selection.main;
+    return view.state.sliceDoc(from, to);
+  };
+  await until(() => findStatus().includes('1 of 2') && selected() === 's\\u006eow', 'decoded draft Find range');
+  key(find('.find-bar input'), 'Enter', { shiftKey: true });
+  await until(() => findStatus().includes('2 of 2') && selected() === 'snow', 'wrapped previous draft match');
+  return { fixture, webview: navigator.userAgent, results };
+}
+
 try {
-  const report = await benchmark();
+  const report = new URL(import.meta.url).searchParams.has('analysis') ? await benchmarkAnalysis() : await benchmark();
   console.table(report.results);
   await emit('navigation-benchmark', report);
 } catch (error) {

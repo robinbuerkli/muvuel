@@ -7,7 +7,10 @@ use std::collections::HashSet;
 mod formatter;
 mod paged;
 pub use formatter::format_json;
-pub use paged::{MAX_FILE_BYTES, Page, PagedJson, SourcePage};
+pub use paged::{
+    FindOptions, FindResult, MAX_FILE_BYTES, Page, PagedJson, RecordPage, RecordResult, SourcePage,
+    TableQuery, find_draft,
+};
 
 pub const MAX_BYTES: usize = 1024 * 1024;
 const MAX_NODES: usize = 10_000;

@@ -3,6 +3,12 @@ use jsonc_parser::{Scanner, tokens::Token};
 use serde::Serialize;
 use std::{collections::HashSet, mem::size_of};
 
+mod decimal;
+mod find;
+mod records;
+pub use find::{FindOptions, FindResult, find_draft};
+pub use records::{RecordPage, RecordResult, TableQuery};
+
 pub const MAX_FILE_BYTES: usize = 100 * 1024 * 1024;
 const PAGE_ROWS: usize = 200;
 const PAGE_BYTES: usize = 8 * 1024;
@@ -68,6 +74,7 @@ pub struct SourcePage {
     start: usize,
     end: usize,
     anchor: usize,
+    highlight_end: Option<usize>,
 }
 
 impl PagedJson {
@@ -113,6 +120,10 @@ impl PagedJson {
     }
 
     pub fn source_page(&self, position: usize) -> SourcePage {
+        self.source_range(position, None)
+    }
+
+    pub fn source_range(&self, position: usize, highlight_end: Option<usize>) -> SourcePage {
         let len = self.source.len();
         let position = position.min(len.saturating_sub(1));
         let offset = position / PAGE_BYTES * PAGE_BYTES;
@@ -126,6 +137,10 @@ impl PagedJson {
             start,
             end,
             anchor: self.source[start..position].encode_utf16().count(),
+            highlight_end: highlight_end.map(|last| {
+                let last = self.source.ceil_char_boundary(last.clamp(position, end));
+                self.source[start..last].encode_utf16().count()
+            }),
         }
     }
 }
@@ -212,8 +227,7 @@ impl Index {
             (_, _) => {
                 let raw = &source[key_start..key_end];
                 if raw.len() <= 640
-                    && let Ok(Some(Token::String(key))) =
-                        Scanner::new(raw, &Default::default()).scan()
+                    && let Some(key) = decode_string(raw)
                 {
                     preview(&key)
                 } else {
@@ -243,6 +257,13 @@ fn preview(text: &str) -> String {
     match text.char_indices().nth(160) {
         Some((end, _)) => format!("{}…", &text[..end]),
         None => text.into(),
+    }
+}
+
+fn decode_string(raw: &str) -> Option<std::borrow::Cow<'_, str>> {
+    match Scanner::new(raw, &Default::default()).scan().ok()? {
+        Some(Token::String(text)) => Some(text),
+        _ => None,
     }
 }
 

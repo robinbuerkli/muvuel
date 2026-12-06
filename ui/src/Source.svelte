@@ -28,6 +28,8 @@
   let editor: EditorView | undefined;
   let canUndo = $state(false);
   let canRedo = $state(false);
+  let originalLines = '';
+  let crlfOffsets: number[] = [];
 
   export function focus() { editor?.focus(); }
 
@@ -51,10 +53,30 @@
     });
   }
 
-  export function jump(start: number, end: number) {
+  export function jump(start: number, end: number, focus = true) {
     if (!editor) return;
+    const length = editor.state.doc.length;
+    if (source.length !== length) {
+      // CodeMirror normalizes CRLF while native spans refer to the original source.
+      if (source !== originalLines) {
+        originalLines = source;
+        crlfOffsets = Array.from(source.matchAll(/\r\n/g), (match) => match.index);
+      }
+      const adjust = (offset: number) => {
+        let low = 0;
+        let high = crlfOffsets.length;
+        while (low < high) {
+          const middle = (low + high) >>> 1;
+          if (crlfOffsets[middle] < offset) low = middle + 1;
+          else high = middle;
+        }
+        return Math.min(offset - low, length);
+      };
+      start = adjust(start);
+      end = adjust(end);
+    }
     editor.dispatch({ selection: { anchor: start, head: end }, effects: EditorView.scrollIntoView(start, { y: 'center' }) });
-    editor.focus();
+    if (focus) editor.focus();
   }
 
   onMount(() => {

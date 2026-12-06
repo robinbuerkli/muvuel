@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod analysis;
 mod session;
 
 use muvuel_core::{Diagnostic, MAX_BYTES, MAX_FILE_BYTES, Node, Page, PagedJson, SourcePage};
@@ -266,10 +267,11 @@ fn large_page(
 fn large_source(
     id: u32,
     position: usize,
+    end: Option<usize>,
     files: State<'_, LargeFiles>,
 ) -> Result<SourcePage, String> {
     let document = files.get(id).ok_or("The file has not finished loading.")?;
-    Ok(document.source_page(position))
+    Ok(document.source_range(position, end))
 }
 
 #[tauri::command]
@@ -322,6 +324,15 @@ fn save_json(
     title: String,
     write: impl FnOnce(&mut BufWriter<&mut File>) -> Result<(), String>,
 ) -> Result<(), String> {
+    save_json_checked(app, title, write, || false)
+}
+
+fn save_json_checked(
+    app: &AppHandle,
+    title: String,
+    write: impl FnOnce(&mut BufWriter<&mut File>) -> Result<(), String>,
+    cancelled: impl Fn() -> bool,
+) -> Result<(), String> {
     let Some(file) = app
         .dialog()
         .file()
@@ -332,6 +343,14 @@ fn save_json(
         return Ok(());
     };
     let path = file.into_path().map_err(|_| "Choose a local file.")?;
+    write_json_file(path, write, cancelled)
+}
+
+fn write_json_file(
+    path: PathBuf,
+    write: impl FnOnce(&mut BufWriter<&mut File>) -> Result<(), String>,
+    cancelled: impl FnOnce() -> bool,
+) -> Result<(), String> {
     let parent = path.parent().ok_or("Choose an export folder.")?;
     let failed = |_| "Could not write the export.";
     let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(failed)?;
@@ -341,10 +360,45 @@ fn save_json(
         output.flush().map_err(failed)?;
     }
     temporary.as_file().sync_all().map_err(failed)?;
+    if cancelled() {
+        return Err("Export cancelled.".into());
+    }
     temporary
         .persist(path)
         .map_err(|_| "Could not replace the export file.")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_and_cancelled_exports_preserve_the_destination() {
+        let folder = tempfile::tempdir().unwrap();
+        let destination = folder.path().join("result.json");
+        std::fs::write(&destination, "old").unwrap();
+        assert!(
+            write_json_file(
+                destination.clone(),
+                |output| {
+                    output.write_all(b"[").unwrap();
+                    Err("write failed".into())
+                },
+                || false
+            )
+            .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&destination).unwrap(), "old");
+        let write = |output: &mut BufWriter<&mut File>| {
+            output.write_all(b"[true]").unwrap();
+            Ok(())
+        };
+        assert!(write_json_file(destination.clone(), write, || true).is_err());
+        assert_eq!(std::fs::read_to_string(&destination).unwrap(), "old");
+        write_json_file(destination.clone(), write, || false).unwrap();
+        assert_eq!(std::fs::read_to_string(&destination).unwrap(), "[true]");
+    }
 }
 
 #[tauri::command]
@@ -373,7 +427,12 @@ fn main() {
     #[cfg(debug_assertions)]
     let builder = builder.on_page_load(|webview, payload| {
         if payload.event() == PageLoadEvent::Finished && benchmark_fixture().is_some() {
-            let _ = webview.eval("import('/tests/desktop-navigation.js')");
+            let script = if std::env::var_os("MUVUEL_BENCH_ANALYSIS").is_some() {
+                "import('/tests/desktop-navigation.js?analysis')"
+            } else {
+                "import('/tests/desktop-navigation.js')"
+            };
+            let _ = webview.eval(script);
         }
     });
     builder
@@ -392,6 +451,7 @@ fn main() {
             }
             app.manage(session::Store::new(directory));
             app.manage(LargeFiles::default());
+            app.manage(analysis::Jobs::default());
             #[cfg(debug_assertions)]
             if benchmark_fixture().is_some() {
                 app.listen("navigation-benchmark", |event| {
@@ -411,6 +471,13 @@ fn main() {
             format_draft,
             export_formatted,
             export_draft,
+            analysis::find_in_document,
+            analysis::cancel_analysis,
+            analysis::query_records,
+            analysis::record_page,
+            analysis::release_table,
+            analysis::copy_records,
+            analysis::export_records,
             load_session,
             save_session
         ])

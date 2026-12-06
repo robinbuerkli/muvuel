@@ -7,12 +7,14 @@
   import Tree from './Tree.svelte';
   import Large from './Large.svelte';
   import Palette from './Palette.svelte';
+  import Find, { type FindOptions } from './Find.svelte';
+  import Records, { parseField, type TableState } from './Records.svelte';
   import type { Command } from './commands';
   import { pointer, type Node } from './tree';
 
   type View = 'source' | 'split' | 'tree';
   type LargeFile = { bytes: number };
-  type Tab = { id: number; title: string; source: string; view: View; expanded: number[]; selected: number | null; cursor: number; large?: LargeFile | null; scope?: number; page?: number };
+  type Tab = { id: number; title: string; source: string; view: View; expanded: number[]; selected: number | null; cursor: number; large?: LargeFile | null; scope?: number; page?: number; find?: FindOptions; table?: TableState };
   type Workspace = { activeId: number; tabs: Tab[] };
   type Inspection = { nodes: Node[] } | { diagnostic: { message: string; offset: number } };
   type OpenedFile = { title: string; source: string; large: LargeFile | null };
@@ -60,6 +62,9 @@
   let editor = $state<Source>();
   let tree = $state<Tree>();
   let largeView = $state<Large>();
+  let find = $state<Find>();
+  let records = $state<Records>();
+  let highlight = $state<{ id: number; start: number; end: number }>();
   let documents = $state<HTMLElement>();
   let palette: Palette;
   let dragging = $state(false);
@@ -261,6 +266,7 @@
     const index = tabs.findIndex((tab) => tab.id === id);
     if (index === -1) return;
     const [tab] = tabs.splice(index, 1);
+    if (highlight?.id === id) highlight = undefined;
     if (tab.large) {
       largeReady.delete(id);
       void invoke('close_large', { id }).catch(() => {});
@@ -274,6 +280,7 @@
   function edit(source: string) {
     if (active.source === source) return;
     active.source = source;
+    if (active.table?.open && !active.table.query.path) active.table = { ...active.table, open: false };
     active.selected = null;
     active.expanded = [0];
     changed();
@@ -392,11 +399,36 @@
     changed();
   }
 
-  async function jump(start: number, end = start) {
+  async function jump(start: number, end = start, focus = true) {
     const id = activeId;
     if (active.view === 'tree') changeView('split');
     await tick();
-    if (activeId === id && !palette.isOpen()) editor?.jump(start, end);
+    if (activeId === id && !palette.isOpen()) editor?.jump(start, end, focus);
+  }
+
+  function revealRange(start: number, end: number, focus = true) {
+    if (!active.large) return jump(start, end, focus);
+    highlight = { id: activeId, start, end };
+    active.cursor = start;
+    if (active.view === 'tree') changeView('split');
+    else changed();
+  }
+
+  function recordScope() {
+    return active.large ? largeView?.recordScope() : selected?.kind === 'array' ? active.selected ?? 0 : undefined;
+  }
+
+  function openRecords(scope = recordScope()) {
+    if (scope === undefined) return;
+    const arrayPath = !active.large && path !== null ? parseField(path) : undefined;
+    const previous = active.table;
+    const same = previous?.query.scope === scope && JSON.stringify(previous.query.path ?? undefined) === JSON.stringify(arrayPath);
+    active.table = {
+      open: true,
+      query: same ? previous.query : { scope, path: arrayPath, filters: [], any: false, columns: [] },
+      named: previous?.named ?? [],
+    };
+    changed();
   }
 
   async function exportDraft() {
@@ -480,6 +512,18 @@
     { id: 'close-tab', label: 'Close Current Tab', disabled: whenReady,
       run: () => { closeTab(activeId); void focusPane(active.view === 'tree' ? 'tree' : 'source'); } },
     { id: 'example', label: 'Try an Example', disabled: canAddTab, run: openExample },
+    { id: 'find', label: 'Find in Document', aliases: ['search'], shortcut: mod + 'F', disabled: whenReady, run: () => find?.open() },
+    { id: 'find-next', label: 'Next Match', disabled: () => find?.matchUnavailable() ?? (find ? undefined : 'Open Find.'), run: () => find?.move(1) },
+    { id: 'find-previous', label: 'Previous Match', disabled: () => find?.matchUnavailable() ?? (find ? undefined : 'Open Find.'), run: () => find?.move(-1) },
+    { id: 'find-cancel', label: 'Cancel Search', disabled: () => find?.cancelUnavailable() ?? (find ? undefined : 'Open Find.'), run: () => find?.cancel() },
+    { id: 'open-records', label: 'Open Records Table', aliases: ['array table', 'rows'], disabled: () => whenReady() ??
+      (recordScope() === undefined ? 'Select an array of objects in Structure.' : undefined), run: () => openRecords() },
+    { id: 'add-filter', label: 'Add Filter', disabled: () => records?.unavailable(), run: () => records?.focusFilter() },
+    { id: 'sort-by', label: 'Sort By', disabled: () => records?.unavailable(), run: () => records?.focusSort() },
+    { id: 'reset-filters', label: 'Reset Filters', disabled: () => records?.unavailable() ??
+      (!active.table?.query.filters.length ? 'There are no active filters.' : undefined), run: () => records?.resetFilters() },
+    { id: 'copy-rows', label: 'Copy Matching Rows', disabled: () => records?.exportUnavailable(), run: () => records?.send('copy') },
+    { id: 'export-rows', label: 'Export Matching Rows', disabled: () => records?.exportUnavailable(), run: () => records?.send('export') },
     { id: 'format', label: 'Format JSON', aliases: ['pretty print', 'pretty', 'indent'], disabled: () => formatDisabled(false), run: formatDocument },
     { id: 'formatted-copy', label: 'Save Formatted Copy…', aliases: ['format read-only'], disabled: () => formatDisabled(true), run: formatDocument },
     { id: 'export', label: 'Export JSON…', aliases: ['save as'], shortcut: `${mod}S`, disabled: exportDisabled, run: exportDraft },
@@ -521,6 +565,7 @@
       case 'o': void openFile(); break;
       case 't': addTab(); break;
       case 's': if (active.source) exportDraft(); break;
+      case 'f': if (ready) void find?.open(); break;
       default: return;
     }
     event.preventDefault();
@@ -575,6 +620,8 @@
         {#if active.large}<span class="read-only">Read-only</span>{/if}
       </div>
       <div class="document-tools">
+        <button type="button" aria-label="Find in document" title={'Find in document (' + mod + 'F)'} disabled={!ready}
+          onclick={() => find?.open()}><span class="search-icon" aria-hidden="true"></span></button>
         {#if active.large}
           <button type="button" disabled={Boolean(formatDisabled(true))} onclick={formatDocument}>
             <span class:busy={formatting === active.id}>{formatting === active.id ? 'Saving formatted copy…' : 'Save formatted copy'}</span>
@@ -609,13 +656,21 @@
       </div>
     {/if}
 
+    {#key active.id}
+      <Find bind:this={find} id={active.id} source={active.large ? undefined : active.source} saved={active.find}
+        ready={ready && (!active.large || largeReady.has(active.id))}
+        save={(options) => { active.find = options; changed(); }} reveal={(start, end) => revealRange(start, end, false)}
+        dismiss={() => void focusPane(active.view === 'tree' ? 'tree' : 'source')} />
+    {/key}
+
     {#if active.large}
       {#key active.id}
         <Large bind:this={largeView} id={active.id} bytes={active.large.bytes} view={active.view} scope={active.scope ?? 0} offset={active.page ?? 0}
-          position={active.cursor} ready={loadLarge}
+          position={active.cursor} end={highlight?.id === active.id && highlight.start === active.cursor ? highlight.end : undefined} ready={loadLarge}
           browse={(scope, offset) => { active.scope = scope; active.page = offset; changed(); }}
-          locate={(position) => { active.cursor = position; changed(); }}
-          jump={(position) => { active.cursor = position; if (active.view === 'tree') changeView('split'); else changed(); }} />
+          locate={(position) => { highlight = undefined; active.cursor = position; changed(); }}
+          jump={(position) => { highlight = undefined; active.cursor = position; if (active.view === 'tree') changeView('split'); else changed(); }}
+          records={openRecords} />
       {/key}
     {:else}
     <main class="workbench" class:split={active.view === 'split'}>
@@ -643,6 +698,7 @@
                 <code title={path ?? 'Duplicate keys make this pointer ambiguous'}>{path === null ? 'Ambiguous pointer' : path || '(root)'}</code>
                 <div class="inspector-actions">
                   <button type="button" onclick={showSelected}>Show in source</button>
+                  {#if selected.kind === 'array'}<button type="button" onclick={() => openRecords()}>Open records table</button>{/if}
                   <button type="button" disabled={path === null} onclick={copyPointer}>Copy pointer</button>
                   <button type="button" onclick={copyValue}>Copy value</button>
                 </div>
@@ -664,6 +720,12 @@
       {/if}
     </main>
     {/if}
+
+    {#key active.id}
+      <Records bind:this={records} id={active.id} source={active.large ? undefined : active.source}
+        ready={ready && (!active.large || largeReady.has(active.id))} settings={active.table}
+        save={(state) => { active.table = state; changed(); }} reveal={revealRange} />
+    {/key}
 
     <footer class="status-bar">
       <span class="save-status" class:busy={!ready || opening || status === 'Saving…'}
