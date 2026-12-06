@@ -16,7 +16,14 @@ pub const PAGE_BYTES: usize = 8 * 1024;
 pub struct PagedJson {
     source: String,
     index: Result<Index, Diagnostic>,
-    layout: OnceLock<Result<Vec<(Layout, bool)>, String>>,
+    layout: OnceLock<Result<Vec<LayoutPage>, String>>,
+    lines: Vec<usize>,
+}
+
+struct LayoutPage {
+    layout: Layout,
+    visible: bool,
+    line: usize,
 }
 
 #[derive(Default)]
@@ -91,6 +98,28 @@ pub struct SourcePage {
     tokens: Vec<(usize, usize, &'static str)>,
     previous: Option<usize>,
     next: Option<usize>,
+    line: usize,
+    continues_line: bool,
+    objects: Vec<SourceObject>,
+    hidden: Vec<HiddenSource>,
+}
+
+#[derive(Serialize)]
+struct SourceObject {
+    start: usize,
+    close: usize,
+    opening: usize,
+}
+
+#[derive(Serialize)]
+struct HiddenSource {
+    from: usize,
+    to: usize,
+    placeholder: Option<usize>,
+}
+
+pub fn newline_count(bytes: &[u8]) -> usize {
+    bytes.iter().filter(|&&byte| byte == b'\n').count()
 }
 
 impl SourcePage {
@@ -101,6 +130,7 @@ impl SourcePage {
         highlight_end: Option<usize>,
         previous: Option<usize>,
         next: Option<usize>,
+        line: (usize, bool),
     ) -> Self {
         let local = text.floor_char_boundary(position.saturating_sub(start).min(text.len()));
         Self {
@@ -116,6 +146,10 @@ impl SourcePage {
             previous,
             next,
             tokens: Vec::new(),
+            line: line.0,
+            continues_line: line.1,
+            objects: Vec::new(),
+            hidden: Vec::new(),
         }
     }
 }
@@ -133,10 +167,25 @@ impl PagedJson {
 
     fn with_node_limit(source: String, nodes: usize) -> Self {
         let index = Index::build(&source, nodes);
+        Self::with_index(source, index)
+    }
+
+    fn with_index(source: String, index: Result<Index, Diagnostic>) -> Self {
+        let mut line = 1;
+        let lines = source
+            .as_bytes()
+            .chunks(PAGE_BYTES)
+            .map(|chunk| {
+                let first = line;
+                line += newline_count(chunk);
+                first
+            })
+            .collect();
         Self {
             source,
             index,
             layout: OnceLock::new(),
+            lines,
         }
     }
 
@@ -145,8 +194,8 @@ impl PagedJson {
             index.entries.capacity() * size_of::<Entry>()
                 + index.children.capacity() * size_of::<u32>()
         });
-        let checkpoints = self.source.len().div_ceil(PAGE_BYTES) * size_of::<(Layout, bool)>();
-        self.source.capacity() + index + checkpoints
+        let checkpoints = self.lines.len() * size_of::<LayoutPage>();
+        self.source.capacity() + index + checkpoints + self.lines.capacity() * size_of::<usize>()
     }
 
     pub fn write_formatted(&self, output: impl std::io::Write) -> Result<(), String> {
@@ -159,18 +208,25 @@ impl PagedJson {
         self.layout
             .get_or_init(|| {
                 let mut checkpoint = Layout::default();
+                let mut line = 1;
                 let mut pages = Vec::with_capacity(self.source.len().div_ceil(PAGE_BYTES));
                 for offset in (0..self.source.len()).step_by(PAGE_BYTES) {
-                    let before = checkpoint;
-                    let mut visible = false;
+                    let mut page = LayoutPage {
+                        layout: checkpoint,
+                        visible: false,
+                        line,
+                    };
                     let start = self.source.ceil_char_boundary(offset);
                     let end = self
                         .source
                         .ceil_char_boundary((offset + PAGE_BYTES).min(self.source.len()));
                     for byte in self.source.as_bytes()[start..end].iter().copied() {
-                        visible |= checkpoint.advance(byte)?.is_some();
+                        if let Some((gap, _)) = checkpoint.advance(byte)? {
+                            page.visible = true;
+                            line += usize::from(gap == "\n");
+                        }
                     }
-                    pages.push((before, visible));
+                    pages.push(page);
                 }
                 Ok(pages)
             })
@@ -184,21 +240,32 @@ impl PagedJson {
         position: usize,
         end: Option<usize>,
     ) -> Result<SourcePage, String> {
+        self.formatted_source_with_folds(position, end, &[])
+    }
+
+    pub fn formatted_source_with_folds(
+        &self,
+        position: usize,
+        end: Option<usize>,
+        folds: &[(usize, usize)],
+    ) -> Result<SourcePage, String> {
         let pages = self
             .layout
             .get()
             .and_then(|result| result.as_ref().ok())
             .ok_or("Preview is still preparing.")?;
-        let mut page = self.source_range(position, end);
+        let mut page = self.source_range_inner(position, end);
         let index = (position.min(self.source.len().saturating_sub(1))) / PAGE_BYTES;
-        let mut layout = pages[index].0;
+        let mut layout = pages[index].layout;
+        page.line = pages[index].line;
+        page.continues_line = page.start > 0;
         page.previous = pages[..index]
             .iter()
-            .rposition(|(_, visible)| *visible)
+            .rposition(|page| page.visible)
             .map(|i| i * PAGE_BYTES);
         page.next = pages[index + 1..]
             .iter()
-            .position(|(_, visible)| *visible)
+            .position(|page| page.visible)
             .map(|i| (index + 1 + i) * PAGE_BYTES);
         let mut starts = Vec::with_capacity(PAGE_BYTES + 2);
         let mut ends = Vec::with_capacity(PAGE_BYTES + 2);
@@ -230,6 +297,18 @@ impl PagedJson {
         }
         if page.next.is_none() && !output.is_empty() {
             output.push('\n');
+        }
+        self.add_source_folds(&mut page, folds, true);
+        for object in &mut page.objects {
+            object.opening = starts[object.opening];
+        }
+        for hidden in &mut page.hidden {
+            hidden.from = ends[hidden.from];
+            hidden.to = if hidden.to == starts.len() - 1 {
+                output.encode_utf16().count()
+            } else {
+                starts[hidden.to]
+            };
         }
         page.text = output;
         Ok(page)
@@ -263,6 +342,21 @@ impl PagedJson {
     }
 
     pub fn source_range(&self, position: usize, highlight_end: Option<usize>) -> SourcePage {
+        self.source_with_folds(position, highlight_end, &[])
+    }
+
+    pub fn source_with_folds(
+        &self,
+        position: usize,
+        end: Option<usize>,
+        folds: &[(usize, usize)],
+    ) -> SourcePage {
+        let mut page = self.source_range_inner(position, end);
+        self.add_source_folds(&mut page, folds, false);
+        page
+    }
+
+    fn source_range_inner(&self, position: usize, highlight_end: Option<usize>) -> SourcePage {
         let len = self.source.len();
         let position = position.min(len.saturating_sub(1));
         let offset = position / PAGE_BYTES * PAGE_BYTES;
@@ -277,11 +371,138 @@ impl PagedJson {
             highlight_end,
             offset.checked_sub(PAGE_BYTES),
             (end < len).then_some(end),
+            (
+                self.lines.get(offset / PAGE_BYTES).copied().unwrap_or(1),
+                start > 0 && self.source.as_bytes()[start - 1] != b'\n',
+            ),
         );
         if let Ok(index) = &self.index {
             page.tokens = index.source_tokens(&self.source, start, end);
         }
         page
+    }
+
+    fn add_source_folds(&self, page: &mut SourcePage, folds: &[(usize, usize)], formatted: bool) {
+        let Ok(index) = &self.index else { return };
+        let first = index
+            .entries
+            .partition_point(|entry| (entry.start as usize) < page.start);
+        let mut byte = page.start;
+        let mut display = 0;
+        let mut newline = None;
+        for entry in &index.entries[first..] {
+            let start = entry.start as usize;
+            if start >= page.end {
+                break;
+            }
+            if !matches!(entry.kind, Kind::Object) || entry.children.1 == 0 {
+                continue;
+            }
+            let close = entry.end as usize - 1;
+            if !formatted {
+                if newline.is_none_or(|next| next < start) {
+                    newline = Some(
+                        self.source.as_bytes()[start..page.end]
+                            .iter()
+                            .position(|&byte| byte == b'\n')
+                            .map_or(page.end, |next| start + next),
+                    );
+                }
+                let next = newline.unwrap_or(page.end);
+                if next >= close || (next == page.end && !self.has_line_break(next, close)) {
+                    continue;
+                }
+            }
+            display += self.source[byte..start].encode_utf16().count();
+            byte = start;
+            page.objects.push(SourceObject {
+                start,
+                close,
+                opening: display,
+            });
+        }
+        byte = page.start;
+        display = 0;
+        for &(open, close) in folds {
+            if open > close
+                || close >= self.source.len()
+                || self.source.as_bytes()[open] != b'{'
+                || self.source.as_bytes()[close] != b'}'
+            {
+                continue;
+            }
+            if close < page.start || open >= page.end {
+                continue;
+            }
+            let from = (open + 1).max(page.start);
+            let to = close.min(page.end);
+            if from < byte {
+                continue;
+            }
+            display += self.source[byte..from].encode_utf16().count();
+            let begin = display;
+            display += self.source[from..to].encode_utf16().count();
+            byte = to;
+            page.hidden.push(HiddenSource {
+                from: begin,
+                to: display,
+                placeholder: (open >= page.start).then_some(open),
+            });
+            if page.next.is_some_and(|next| next > open && next < close) {
+                page.next = Some(close);
+            }
+            if page
+                .previous
+                .is_some_and(|previous| previous > open && previous < close)
+            {
+                page.previous = Some(open);
+            }
+        }
+    }
+
+    fn has_line_break(&self, start: usize, end: usize) -> bool {
+        let start_block = start.div_ceil(PAGE_BYTES).min(end / PAGE_BYTES);
+        let end_block = end / PAGE_BYTES;
+        if start_block < end_block && self.lines[start_block] != self.lines[end_block] {
+            return true;
+        }
+        self.source.as_bytes()[start..end.min((start_block * PAGE_BYTES).max(start))]
+            .contains(&b'\n')
+            || self.source.as_bytes()[start.max(end_block * PAGE_BYTES)..end].contains(&b'\n')
+    }
+
+    pub fn copy_fold(&self, open: usize, close: usize, formatted: bool) -> Result<String, String> {
+        if open >= close
+            || self.source.as_bytes().get(open) != Some(&b'{')
+            || self.source.as_bytes().get(close) != Some(&b'}')
+        {
+            return Err("The folded object is unavailable.".into());
+        }
+        if !formatted {
+            return Ok(self.source[open + 1..close].into());
+        }
+        let pages = self
+            .layout
+            .get()
+            .and_then(|result| result.as_ref().ok())
+            .ok_or("Preview is still preparing.")?;
+        let block = open / PAGE_BYTES;
+        let mut layout = pages[block].layout;
+        let start = self.source.ceil_char_boundary(block * PAGE_BYTES);
+        let mut output = Vec::new();
+        for (index, &byte) in self.source.as_bytes()[start..=close].iter().enumerate() {
+            if let Some((gap, indent)) = layout.advance(byte)? {
+                let at = start + index;
+                if at > open {
+                    output.extend_from_slice(gap.as_bytes());
+                    output.resize(output.len() + indent, b' ');
+                    if at < close {
+                        output.push(byte);
+                    }
+                }
+            }
+        }
+        String::from_utf8(output).map_err(|_| "Could not copy the folded JSON.".into())
     }
 }
 
@@ -508,7 +729,7 @@ impl<'a> Parser<'a> {
                     break;
                 }
                 if separator != Some(Token::Comma) {
-                    return Err(self.error("Expected a comma or the end of the JSON container."));
+                    return Err(self.error("Expected a comma or the end of the JSON object."));
                 }
                 token = self.next()?;
             }
@@ -670,6 +891,47 @@ mod tests {
         assert_eq!(
             String::from_utf16(&text[page.anchor..page.highlight_end.unwrap()]).unwrap(),
             r#""n": 1.2300e+2"#
+        );
+    }
+    #[test]
+    fn source_folds_skip_pages_and_preserve_raw_and_formatted_lines() {
+        let interior = format!("\r\n  \"value\": \"🚀{}\"\r\n", "x".repeat(3 * PAGE_BYTES));
+        let source = format!("[\r\n{{{interior}}},\r\n{{\"same-line\":true}}\r\n]");
+        let open = source.find('{').unwrap();
+        let close = source.find('}').unwrap();
+        let doc = PagedJson::new(source);
+        let fold = [(open, close)];
+        let first = doc.source_with_folds(0, None, &fold);
+        assert_eq!(first.line, 1);
+        assert_eq!(first.objects[0].opening, open);
+        assert_eq!(first.hidden[0].placeholder, Some(open));
+        assert_eq!(first.hidden[0].from, open + 1);
+        assert_eq!(first.next, Some(close));
+        let last = doc.source_with_folds(close, None, &fold);
+        assert_eq!(last.previous, Some(open));
+        assert_eq!(last.line, 3);
+        assert!(last.continues_line);
+        assert!(last.objects.is_empty());
+        let text: Vec<_> = last.text.encode_utf16().collect();
+        assert_eq!(text[last.hidden[0].to], b'}' as u16);
+        assert_eq!(doc.copy_fold(open, close, false).unwrap(), interior);
+
+        doc.prepare_format().unwrap();
+        let first = doc.formatted_source_with_folds(0, None, &fold).unwrap();
+        let last = doc
+            .formatted_source_with_folds(first.next.unwrap(), None, &fold)
+            .unwrap();
+        assert_eq!(last.line, 3);
+        assert_eq!(last.previous, Some(open));
+        assert_eq!(last.objects.len(), 1);
+        let text: Vec<_> = last.text.encode_utf16().collect();
+        assert_eq!(text[last.hidden[0].to], b'}' as u16);
+        let mut formatted = Vec::new();
+        doc.write_formatted(&mut formatted).unwrap();
+        let formatted = String::from_utf8(formatted).unwrap();
+        assert_eq!(
+            doc.copy_fold(open, close, true).unwrap(),
+            formatted[formatted.find('{').unwrap() + 1..formatted.find('}').unwrap()]
         );
     }
 }

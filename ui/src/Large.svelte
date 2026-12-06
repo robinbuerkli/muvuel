@@ -4,14 +4,14 @@
   import type { Command } from './commands';
   import type { FindTarget } from './Find.svelte';
 
+  import { sourcePieces, visibleFolds, type ObjectFold, type SourceGroup, type SourceObject, type SourcePage as Source, type SourcePiece } from './source-page';
+
   import { RowWindow } from './row-window.svelte';
 
   type Row = { id: number; label: string; kind: string; preview: string; children: number; start: number; end: number; duplicate: boolean };
   type Page = { scope: Row; parent: number | null; parentOffset: number; offset: number; rows: Row[] };
   type Diagnostic = { message: string; offset: number };
-  type Source = { text: string; start: number; end: number; anchor: number; highlight_end: number | null; previous: number | null; next: number | null; tokens: [number, number, string][] };
-
-  let { id, bytes, view, scope, offset, position, end, match, formatted, diskOnly, ready, browse, jump, records, resume, remember }: {
+  let { id, bytes, view, scope, offset, position, end, match, formatted, diskOnly, sourceJump, storedFolds, ready, browse, jump, records, resume, remember }: {
     id: number;
     bytes: number;
     view: 'source' | 'split' | 'tree';
@@ -22,6 +22,8 @@
     match?: FindTarget;
     formatted: boolean;
     diskOnly: boolean;
+    sourceJump: number;
+    storedFolds: { raw: ObjectFold[]; preview: ObjectFold[] };
     ready: (id: number) => Promise<void>;
     browse: (scope: number, offset: number) => void;
     jump: (start: number, end: number, node?: number) => void;
@@ -37,7 +39,13 @@
   let chunks = $state.raw<Source[]>([]);
   let sourceViewport = $state<HTMLDivElement>();
   let sourceRequest = $state(0);
+  let foldAnchor: number | undefined;
+  let seenJump = untrack(() => sourceJump);
+  let collapsed = $state.raw<ObjectFold[]>([]);
+  const collapsedStarts = $derived(new Set(collapsed.map(([open]) => open)));
+  let copyError = $state('');
   let sourceEpoch = 0;
+  let loadingSource = false;
   let fetchingChunk = false;
   let sourceFormatted = false;
   let sourcePosition = $state<number>();
@@ -52,8 +60,9 @@
   let rowInput = $state<HTMLInputElement>();
   const page = $derived(result && 'rows' in result ? result : undefined);
   const diagnostic = $derived(result && 'diagnostic' in result ? result.diagnostic : undefined);
-  const markEnd = $derived(source ? (source.highlight_end && source.highlight_end > source.anchor
-    ? source.highlight_end : Math.min(source.text.length, source.anchor + ((source.text.codePointAt(source.anchor) ?? 0) > 0xffff ? 2 : 1))) : 0);
+  const rendered = $derived(chunks.map((chunk, index) => ({
+    chunk, groups: sourcePieces(chunk, index === 0, chunk === source),
+  })));
   const showSource = $derived(view !== 'tree');
   const showStructure = $derived(view !== 'source');
   const sourceEnd = $derived(chunks.at(-1)?.end ?? source?.end ?? 0);
@@ -79,7 +88,7 @@
   }
 
   function sourceScrolled() {
-    if (!sourceViewport || fetchingChunk || sourcePosition !== position) return;
+    if (!sourceViewport || loadingSource || fetchingChunk || sourcePosition !== position) return;
     const top = sourceViewport.getBoundingClientRect().top + 16;
     let at = chunks[0]?.start;
     for (const anchor of sourceViewport.querySelectorAll<HTMLElement>('.chunk-start')) {
@@ -91,7 +100,7 @@
   }
 
   async function fillSource(direction = 0) {
-    if (!sourceViewport || fetchingChunk || !chunks.length || sourceFormatted !== formatted || sourcePosition !== position) return;
+    if (!sourceViewport || loadingSource || fetchingChunk || !chunks.length || sourceFormatted !== formatted || sourcePosition !== position) return;
     const viewport = sourceViewport;
     const { scrollTop, clientHeight, scrollHeight } = viewport;
     if (!clientHeight) return;
@@ -105,7 +114,7 @@
     let needsMore = false;
     try {
       const selectionEnd = source && end !== undefined && request >= source.end && request < end ? end : undefined;
-      const next = await invoke<Source>('large_source', { id, position: request, end: selectionEnd, formatted });
+      const next = await invoke<Source>('large_source', { id, position: request, end: selectionEnd, formatted, folds: visibleFolds(collapsed) });
       if (epoch !== sourceEpoch || viewport !== sourceViewport) return;
       const previous = chunks;
       const retained = prepend ? previous.slice(0, 4) : previous.slice(-4);
@@ -133,10 +142,6 @@
   }
 
   function showRow(row: Row) {
-    if (sourcePosition === row.start && position === row.start && end === row.end) {
-      if (marker) scrollToJump();
-      else sourceRequest++;
-    }
     jump(row.start, row.end, row.id);
   }
 
@@ -144,18 +149,35 @@
   function showBranch() { if (!branchUnavailable() && page) showRow(page.scope); }
   function showDiagnostic() { if (diagnostic) jump(diagnostic.offset, diagnostic.offset); }
 
-  function sourcePieces(page: Source, start: number, end: number) {
-    const pieces: { text: string; kind?: string }[] = [];
-    let cursor = start;
-    for (const [from, to, kind] of page.tokens) {
-      if (from >= end || cursor >= end) break;
-      if (to <= cursor) continue;
-      if (cursor < from) pieces.push({ text: page.text.slice(cursor, from) });
-      pieces.push({ text: page.text.slice(Math.max(cursor, from), Math.min(to, end)), kind });
-      cursor = to;
-    }
-    if (cursor < end) pieces.push({ text: page.text.slice(cursor, end) });
-    return pieces;
+  function toggleObject(object: SourceObject) {
+    if (!sourceViewport || sourceFormatted !== formatted) return;
+    const mode = formatted ? 'preview' : 'raw';
+    storedFolds[mode] = collapsedStarts.has(object.start)
+      ? collapsed.filter(([open]) => open !== object.start)
+      : [...collapsed, [object.start, object.close] as ObjectFold].sort(([left], [right]) => left - right);
+    foldAnchor = object.start;
+    sourceRequest++;
+  }
+
+  function copySource(event: ClipboardEvent) {
+    const selection = window.getSelection();
+    if (!selection?.rangeCount || selection.isCollapsed || !sourceViewport?.contains(selection.anchorNode)
+      || !sourceViewport.contains(selection.focusNode)) return;
+    const fragment = selection.getRangeAt(0).cloneContents();
+    const placeholders = [...fragment.querySelectorAll<HTMLElement>('[data-source-fold]')];
+    if (!placeholders.length) return;
+    const ranges = placeholders.map(node => collapsed.find(([open]) => open === Number(node.dataset.sourceFold)));
+    if (ranges.some(range => !range)) return;
+    event.preventDefault();
+    copyError = '';
+    const text = invoke<string[]>('copy_source_folds', { id, folds: ranges, formatted: sourceFormatted }).then(values => {
+      placeholders.forEach((node, index) => node.replaceWith(values[index]));
+      return fragment.textContent ?? '';
+    });
+    const write = typeof ClipboardItem !== 'undefined' && navigator.clipboard.write
+      ? navigator.clipboard.write([new ClipboardItem({ 'text/plain': text.then(value => new Blob([value], { type: 'text/plain' })) })])
+      : text.then(value => navigator.clipboard.writeText(value));
+    void Promise.all([text, write]).catch(() => { copyError = 'Could not copy the folded JSON.'; });
   }
 
   const commands: Command[] = [
@@ -239,9 +261,21 @@
   $effect(() => {
     if (!loaded || !showSource) return;
     const target = position;
-    const query = { id, position: end === undefined ? untrack(() => resume().byte) ?? target : target, end, formatted };
     const request = sourceRequest;
+    const anchor = foldAnchor;
+    foldAnchor = undefined;
+    const mode = formatted ? 'preview' : 'raw';
+    if (seenJump !== sourceJump) {
+      seenJump = sourceJump;
+      storedFolds[mode] = storedFolds[mode].filter(([open, close]) => close <= target || open + 1 >= (end ?? target + 1));
+    }
+    collapsed = storedFolds[mode];
+    const folds = visibleFolds(storedFolds[mode]);
+    const requested = anchor ?? (end === undefined ? untrack(() => resume().byte) ?? target : target);
+    const covering = folds.find(([open, close]) => open < requested && requested <= close);
+    const query = { id, position: covering?.[0] ?? requested, end: anchor === undefined ? end : undefined, formatted, folds };
     const epoch = ++sourceEpoch;
+    loadingSource = true;
     fetchingChunk = false;
     sourceError = '';
     void invoke<Source>('large_source', query).then(async (next) => {
@@ -252,11 +286,20 @@
       sourceFormatted = query.formatted;
       await tick();
       if (epoch !== sourceEpoch) return;
+      loadingSource = false;
       if (sourceViewport) sourceViewport.scrollTop = 0;
-      scrollToJump();
+      if (anchor === undefined) scrollToJump();
+      else {
+        const button = sourceViewport?.querySelector<HTMLButtonElement>('[data-fold-button="' + anchor + '"]');
+        button?.scrollIntoView({ block: 'nearest' });
+        button?.focus({ preventScroll: true });
+      }
       void fillSource();
     }, (error: unknown) => {
-      if (epoch === sourceEpoch) sourceError = String(error);
+      if (epoch === sourceEpoch) {
+        loadingSource = false;
+        sourceError = String(error);
+      }
     });
     return () => { sourceEpoch++; };
   });
@@ -272,19 +315,22 @@
   });
 </script>
 
-{#snippet codePieces(page: Source, start: number, end: number)}{#each sourcePieces(page, start, end) as piece}{#if piece.kind}<span class={'json-' + piece.kind}>{piece.text}</span>{:else}{piece.text}{/if}{/each}{/snippet}
+{#snippet gutter(number: number | undefined, objects: SourceObject[])}
+  <span class="source-gutter" aria-hidden={objects.length ? undefined : 'true'}>{#if number !== undefined}<span class="source-line-number" aria-hidden="true" data-line={number}></span>{/if}{#each objects as object, index (object.start)}{@const folded = collapsedStarts.has(object.start)}<button type="button" class="source-fold-toggle" class:secondary-fold={index > 0} data-fold-button={object.start} aria-label={folded ? 'Expand object' : 'Collapse object'} aria-expanded={!folded} onclick={() => toggleObject(object)}></button>{/each}</span>
+{/snippet}
 
-{#snippet chunkText(chunk: Source)}
-  {#if chunk === source}
-    {#key chunk}
-      {@render codePieces(chunk, 0, chunk.anchor)}<mark class:range={chunk.highlight_end !== null && chunk.highlight_end > chunk.anchor}
-        bind:this={marker}><span class="jump-start" bind:this={jumpStart} aria-hidden="true"></span>{@render codePieces(chunk, chunk.anchor, markEnd)}</mark>{@render codePieces(chunk, markEnd, chunk.text.length)}
-    {/key}
-  {:else if chunk.highlight_end}
-    <mark class="range">{@render codePieces(chunk, 0, chunk.highlight_end)}</mark>{@render codePieces(chunk, chunk.highlight_end, chunk.text.length)}
-  {:else}
-    {@render codePieces(chunk, 0, chunk.text.length)}
-  {/if}
+{#snippet codePieces(pieces: SourcePiece[])}{#each pieces as piece}{#if piece.type === 'gutter'}{@render gutter(piece.number, piece.objects)}{:else if piece.type === 'placeholder'}<span class="source-placeholder" data-source-fold={piece.open} aria-label="Folded object">…</span>{:else if piece.syntax}<span class={'json-' + piece.syntax}>{piece.text}</span>{:else}{piece.text}{/if}{/each}{/snippet}
+
+{#snippet chunkText(chunk: Source, groups: SourceGroup[])}
+  {#each groups as group}
+    {#if group.anchor}
+      <mark class:range={chunk.highlight_end !== null && chunk.highlight_end > chunk.anchor} bind:this={marker}><span class="jump-start" bind:this={jumpStart} aria-hidden="true"></span>{@render codePieces(group.pieces)}</mark>
+    {:else if group.highlight}
+      <mark class="range">{@render codePieces(group.pieces)}</mark>
+    {:else}
+      {@render codePieces(group.pieces)}
+    {/if}
+  {/each}
 {/snippet}
 
 <main class="workbench" class:split={view === 'split' && loaded}>
@@ -297,6 +343,7 @@
       <section class="pane source-pane" aria-label="Read-only JSON" tabindex="-1">
         <div class="pane-head">
           <h2>JSON</h2>
+          {#if copyError}<span role="alert">{copyError}</span>{/if}
           {#if source}<span>
             {#if end !== undefined && end > sourceEnd && sourcePosition === position}Selection continues · {/if}
             Bytes {((chunks[0]?.start ?? source.start) + 1).toLocaleString()}–{sourceEnd.toLocaleString()} of {bytes.toLocaleString()}
@@ -311,8 +358,8 @@
           <div class="empty" role="alert">{sourceError}</div>
         {:else if source}
           <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to scroll the JSON viewport.) -->
-          <div class="large-source virtual-scroll" role="region" aria-label="JSON text" tabindex="0" bind:this={sourceViewport} onwheel={(event) => void fillSource(Math.sign(event.deltaY))} onscroll={sourceScrolled}>
-            <pre><code>{#each chunks as chunk (chunk.start)}<span class="chunk-start" data-byte={chunk.start} aria-hidden="true"></span>{@render chunkText(chunk)}{/each}</code></pre>
+          <div class="large-source virtual-scroll" role="region" aria-label="JSON text" tabindex="0" bind:this={sourceViewport} onwheel={(event) => void fillSource(Math.sign(event.deltaY))} onscroll={sourceScrolled} oncopy={copySource}>
+            <pre><code>{#each rendered as { chunk, groups } (chunk.start)}<span class="chunk-start" data-byte={chunk.start} aria-hidden="true"></span>{#key chunk}{@render chunkText(chunk, groups)}{/key}{/each}</code></pre>
           </div>
         {:else}
           <div class="empty" role="status"><span class="busy">Reading source…</span></div>
@@ -403,8 +450,14 @@
 </main>
 
 <style>
-  .large-source { flex: 1; min-height: 0; margin: 0; padding: 12px 16px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.72 var(--mono); }
-  .large-source pre { margin: 0; font: inherit; white-space: inherit; overflow-wrap: inherit; }
+  .large-source { flex: 1; min-height: 0; margin: 0; padding: 12px 16px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.72 var(--mono); cursor: text; -webkit-user-select: text; user-select: text; }
+  .large-source pre { position: relative; margin: 0; padding-left: calc(8ch + 1rem); font: inherit; white-space: inherit; overflow-wrap: inherit; }
+  .source-gutter { position: absolute; left: 0; width: calc(8ch + .5rem); display: inline-flex; justify-content: flex-end; align-items: center; height: 1.72em; color: var(--muted); user-select: none; -webkit-user-select: none; }
+  .source-line-number { position: absolute; right: 1.5rem; }
+  .source-line-number::before { content: attr(data-line); }
+  .source-gutter .secondary-fold { position: absolute; right: 0; opacity: 0; pointer-events: none; }
+  .source-gutter .secondary-fold:focus { opacity: 1; background: var(--source); }
+  .source-placeholder { color: var(--muted); padding: 0 .2em; }
   .chunk-start { display: inline-block; width: 0; }
   mark { background: var(--highlight); color: inherit; }
   mark.range { box-shadow: inset 0 -1px var(--accent); }

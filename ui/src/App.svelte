@@ -6,6 +6,7 @@
   import Source from './Source.svelte';
   import Tree from './Tree.svelte';
   import Large from './Large.svelte';
+  import type { ObjectFold } from './source-page';
   import Palette from './Palette.svelte';
   import Find, { type FindOptions, type FindTarget } from './Find.svelte';
   import Records, { parseField, type TableState } from './Records.svelte';
@@ -68,6 +69,7 @@
   let records = $state<Records>();
   let workbenchHeight = $state(0);
   let highlight = $state<{ id: number; start: number; end: number }>();
+  let sourceJump = $state(0);
   let foundNode = $state.raw<{ id: number; target: FindTarget }>();
   const selectedMatch = $derived(foundNode?.id === activeId ? foundNode.target : undefined);
   let documents = $state<HTMLElement>();
@@ -119,6 +121,15 @@
   const diskOnly = $derived(textOnly.has(activeId));
   const formattedPreviews = new SvelteSet<number>();
   const preparingPreviews = new SvelteSet<number>();
+  const sourceFolds = new Map<number, { editor: { from: number; to: number }[]; raw: ObjectFold[]; preview: ObjectFold[] }>();
+  function foldsFor(id: number) {
+    let folds = sourceFolds.get(id);
+    if (!folds) {
+      folds = { editor: [], raw: [], preview: [] };
+      sourceFolds.set(id, folds);
+    }
+    return folds;
+  }
   const inspected = $derived(inspections.get(active.id));
   const result = $derived(inspected?.source === active.source ? inspected.result : undefined);
   const nodes = $derived(result && 'nodes' in result ? result.nodes : []);
@@ -328,6 +339,7 @@
       void invoke('close_large', { id }).catch(() => {});
     }
     inspections.delete(id);
+    sourceFolds.delete(id);
     const previousNormal = normalActiveId;
     if (tabs.length === 0) tabs.push(draft());
     if (id === activeId) activateTab(tabs[Math.min(index, tabs.length - 1)]);
@@ -470,6 +482,7 @@
   function revealRange(start: number, end: number, focus = true) {
     if (!active.large) return jump(start, end, focus);
     highlight = { id: activeId, start, end };
+    sourceJump++;
     active.cursor = start;
     active.scrollByte = undefined;
     if (active.view === 'tree') changeView('split');
@@ -784,7 +797,7 @@
       {#key active.id}
         <Large bind:this={largeView} id={active.id} bytes={active.large.bytes} view={diskOnly ? 'source' : active.view} {diskOnly} scope={active.scope ?? 0} offset={active.page ?? 0}
           position={active.cursor} end={highlight?.id === active.id && highlight.start === active.cursor ? highlight.end : undefined} ready={loadLarge}
-          match={selectedMatch} formatted={formattedPreviews.has(activeId)}
+          match={selectedMatch} formatted={formattedPreviews.has(activeId)} {sourceJump} storedFolds={foldsFor(active.id)}
           browse={(scope, offset) => { foundNode = undefined; active.scope = scope; active.page = offset; active.scrollRow = undefined; changed(); }}
           resume={() => ({ row: active.scrollRow, byte: active.scrollByte })}
           remember={(field, position) => { if (active[field] !== position) { active[field] = position; changed(); } }}
@@ -798,6 +811,7 @@
         {#if ready}
           {#key active.id}
             <Source bind:this={editor} source={active.source} cursor={active.cursor} onEdit={edit} canEdit={bytesFit} {maxBytes}
+              folds={foldsFor(active.id).editor} onFolds={(folds) => { foldsFor(active.id).editor = folds; }}
               onMove={(cursor) => { if (cursor !== active.cursor) { active.cursor = cursor; changed(); } }} />
           {/key}
         {/if}

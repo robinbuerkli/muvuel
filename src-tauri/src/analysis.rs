@@ -82,7 +82,8 @@ pub(crate) async fn find_in_document(
         Some(source) => muvuel_core::find_draft_from(source, &options, from, cancelled),
         None => match document.ok_or("The file has not finished loading.")? {
             LargeDocument::Indexed(document) => document.find_from(&options, from, cancelled),
-            LargeDocument::Disk(reference) => {
+            LargeDocument::Disk(source) => {
+                let reference = &source.reference;
                 let mut file = reference.reopen()?;
                 let from = (from as u64).min(reference.bytes);
                 file.seek(SeekFrom::Start(from))

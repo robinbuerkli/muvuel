@@ -4,7 +4,7 @@ mod analysis;
 mod local_file;
 mod session;
 
-use local_file::FileReference;
+use local_file::{DiskSource, FileReference};
 use muvuel_core::{Diagnostic, MAX_BYTES, Node, Page, PagedJson, SourcePage};
 use serde::Serialize;
 use std::{
@@ -56,7 +56,7 @@ const OPEN_BUDGET: usize = 256 * 1024 * 1024;
 #[derive(Clone)]
 enum LargeDocument {
     Indexed(Arc<PagedJson>),
-    Disk(FileReference),
+    Disk(Arc<DiskSource>),
 }
 
 impl LargeDocument {
@@ -96,7 +96,7 @@ impl LargeFiles {
 
     fn insert(&self, id: u32, reference: &FileReference, mut file: File) -> Result<bool, String> {
         let remaining = self.remaining()?;
-        let mut document = LargeDocument::Disk(reference.clone());
+        let mut document = LargeDocument::Disk(Arc::new(DiskSource::new(reference.clone())));
         if reference.bytes <= (remaining / 2) as u64 {
             let source = reference.read_all(&mut file)?;
             let indexed = PagedJson::with_budget(source, remaining);
@@ -305,20 +305,40 @@ async fn large_source(
     position: usize,
     end: Option<usize>,
     formatted: Option<bool>,
+    folds: Option<Vec<(usize, usize)>>,
     files: State<'_, LargeFiles>,
 ) -> Result<SourcePage, String> {
     let document = files.require(id)?;
     match document {
-        LargeDocument::Indexed(document) if formatted.unwrap_or(false) => {
-            document.formatted_source_range(position, end)
+        LargeDocument::Indexed(document) if formatted.unwrap_or(false) => document
+            .formatted_source_with_folds(position, end, folds.as_deref().unwrap_or_default()),
+        LargeDocument::Indexed(document) => {
+            Ok(document.source_with_folds(position, end, folds.as_deref().unwrap_or_default()))
         }
-        LargeDocument::Indexed(document) => Ok(document.source_range(position, end)),
         LargeDocument::Disk(file) => {
             tauri::async_runtime::spawn_blocking(move || file.page(position, end))
                 .await
                 .map_err(|_| "Reading the JSON window was interrupted.")?
         }
     }
+}
+
+#[tauri::command]
+async fn copy_source_folds(
+    id: u32,
+    folds: Vec<(usize, usize)>,
+    formatted: bool,
+    files: State<'_, LargeFiles>,
+) -> Result<Vec<String>, String> {
+    let document = files.require(id)?.indexed()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        folds
+            .into_iter()
+            .map(|(open, close)| document.copy_fold(open, close, formatted))
+            .collect()
+    })
+    .await
+    .map_err(|_| "Copying the folded JSON was interrupted.")?
 }
 
 #[tauri::command]
@@ -556,6 +576,7 @@ fn main() {
             restore_large,
             large_page,
             large_source,
+            copy_source_folds,
             prepare_format,
             close_large,
             format_draft,

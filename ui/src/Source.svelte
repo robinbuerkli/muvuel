@@ -1,11 +1,23 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { defaultKeymap, history, historyKeymap, isolateHistory, redo, redoDepth, undo, undoDepth } from '@codemirror/commands';
-  import { json } from '@codemirror/lang-json';
-  import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
+  import { jsonLanguage } from '@codemirror/lang-json';
+  import { foldEffect, foldedRanges, foldGutter, foldInside, foldNodeProp, HighlightStyle, syntaxHighlighting, syntaxTree, unfoldEffect } from '@codemirror/language';
   import { EditorState } from '@codemirror/state';
   import { drawSelection, EditorView, highlightActiveLine, keymap, lineNumbers } from '@codemirror/view';
   import { tags } from '@lezer/highlight';
+
+  type Fold = { from: number; to: number };
+  const language = jsonLanguage.configure({
+    props: [foldNodeProp.add({
+      Array: () => null,
+      Object: (node, state) => {
+        const range = foldInside(node);
+        return range && node.getChild('Property') && node.lastChild?.name === '}'
+          && state.doc.lineAt(range.from).number < state.doc.lineAt(range.to).number ? range : null;
+      },
+    })],
+  });
 
   const colors = HighlightStyle.define([
     { tag: tags.propertyName, color: 'var(--key)' },
@@ -15,13 +27,15 @@
     { tag: tags.punctuation, color: 'var(--muted)' },
   ]);
 
-  let { source, cursor, onEdit, canEdit, onMove, maxBytes }: {
+  let { source, cursor, onEdit, canEdit, onMove, maxBytes, folds, onFolds }: {
     source: string;
     cursor: number;
     onEdit: (source: string) => void;
     canEdit: (source: string) => boolean;
     onMove: (cursor: number) => void;
     maxBytes: number;
+    folds: Fold[];
+    onFolds: (folds: Fold[]) => void;
   } = $props();
 
   let host: HTMLDivElement;
@@ -30,6 +44,34 @@
   let canRedo = $state(false);
   let originalLines = '';
   let crlfOffsets: number[] = [];
+
+  function foldsIn(state: EditorState, from: number, to: number) {
+    const ranges: Fold[] = [];
+    foldedRanges(state).between(from, to, (start, end) => {
+      if (start < to && end > from) ranges.push({ from: start, to: end });
+    });
+    return ranges;
+  }
+
+  function toggleObject(view: EditorView) {
+    const { state } = view;
+    const at = state.selection.main.head;
+    const folded = foldsIn(state, Math.max(0, at - 1), Math.min(state.doc.length, at + 1))
+      .find(range => range.from <= at && at <= range.to);
+    if (folded) {
+      view.dispatch({ effects: unfoldEffect.of(folded) });
+      return true;
+    }
+    const node = syntaxTree(state).resolveInner(at, 1).cursor();
+    do {
+      const range = node.type.prop(foldNodeProp)?.(node.node, state);
+      if (range) {
+        view.dispatch({ effects: foldEffect.of(range) });
+        return true;
+      }
+    } while (node.parent());
+    return false;
+  }
 
   export function focus() { editor?.focus(); }
 
@@ -75,7 +117,10 @@
       start = adjust(start);
       end = adjust(end);
     }
-    editor.dispatch({ selection: { anchor: start, head: end }, effects: EditorView.scrollIntoView(start, { y: 'center' }) });
+    editor.dispatch({ selection: { anchor: start, head: end }, effects: [
+      ...foldsIn(editor.state, start, end).map(range => unfoldEffect.of(range)),
+      EditorView.scrollIntoView(start, { y: 'center' }),
+    ] });
     if (focus) editor.focus();
   }
 
@@ -86,22 +131,48 @@
         doc: source,
         selection: { anchor: Math.min(cursor, source.length) },
         extensions: [
-          lineNumbers(), highlightActiveLine(), drawSelection(), history(), json(),
+          lineNumbers(), highlightActiveLine(), drawSelection(), history(), language,
+          foldGutter({ markerDOM(open) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'editor-fold source-fold-toggle';
+            button.setAttribute('aria-label', open ? 'Collapse object' : 'Expand object');
+            button.setAttribute('aria-expanded', String(open));
+            button.addEventListener('click', () => editor?.focus());
+            return button;
+          } }),
           syntaxHighlighting(colors),
-          keymap.of([...defaultKeymap, ...historyKeymap]),
+          keymap.of([{ key: 'Ctrl-Shift-[', mac: 'Cmd-Alt-[', run: toggleObject }, ...defaultKeymap, ...historyKeymap]),
           EditorView.contentAttributes.of({ 'aria-label': 'JSON editor', spellcheck: 'false' }),
           EditorState.transactionFilter.of((transaction) =>
             transaction.docChanged && transaction.newDoc.length > maxBytes / 3 && !canEdit(transaction.newDoc.toString())
               ? [] : transaction),
+          EditorState.transactionExtender.of(transaction => {
+            if (!transaction.docChanged) return null;
+            const effects = [];
+            for (const { from, to } of foldsIn(transaction.startState, 0, transaction.startState.doc.length)) {
+              if (!transaction.changes.touchesRange(from - 1, to + 1)) continue;
+              const mapped = { from: transaction.changes.mapPos(from, 1), to: transaction.changes.mapPos(to, -1) };
+              const node = syntaxTree(transaction.state).resolveInner(mapped.from, -1).parent;
+              const range = node?.type.prop(foldNodeProp)?.(node, transaction.state);
+              if (range?.from !== mapped.from || range?.to !== mapped.to) effects.push(unfoldEffect.of(mapped));
+            }
+            return { effects };
+          }),
           EditorView.updateListener.of((update) => {
             canUndo = undoDepth(update.state) > 0;
             canRedo = redoDepth(update.state) > 0;
             if (update.docChanged) onEdit(update.state.doc.toString());
             if (update.selectionSet) onMove(update.state.selection.main.head);
+            if (foldedRanges(update.startState) !== foldedRanges(update.state)) {
+              onFolds(foldsIn(update.state, 0, update.state.doc.length));
+            }
           }),
         ],
       }),
     });
+    editor.dom.querySelector('.cm-gutters')?.removeAttribute('aria-hidden');
+    if (folds.length) editor.dispatch({ effects: folds.map(range => foldEffect.of(range)) });
     if (cursor) editor.dispatch({ effects: EditorView.scrollIntoView(Math.min(cursor, source.length)) });
     return () => {
       editor?.destroy();
@@ -111,3 +182,7 @@
 </script>
 
 <div class="source-editor" bind:this={host}></div>
+
+<style>
+  .source-editor :global(.cm-foldPlaceholder) { color: var(--muted); background: var(--source); border-color: var(--edge); }
+</style>

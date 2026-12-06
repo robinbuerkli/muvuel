@@ -197,6 +197,25 @@ h1 { color: var(--text); font-size: 14px; }
 .source-editor .cm-activeLine, .source-editor .cm-activeLineGutter { background: var(--active-line); }
 .source-editor .cm-editor .cm-selectionBackground,
 .source-editor .cm-editor.cm-focused > .cm-scroller .cm-selectionLayer .cm-selectionBackground { background: var(--highlight); }
+.source-fold-toggle {
+  display: grid;
+  place-items: center;
+  width: 1.25rem;
+  height: 1lh;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  color: var(--muted);
+}
+.source-fold-toggle::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-right: 1px solid currentColor;
+  border-bottom: 1px solid currentColor;
+  transform: translateY(-1px) rotate(45deg);
+}
+.source-fold-toggle[aria-expanded="false"]::before { transform: translateX(-1px) rotate(-45deg); }
 .diagnostic { border: 0; border-radius: 0; white-space: normal; text-align: start; color: var(--danger); background: var(--danger-bg); }
 .diagnostic:not(:disabled):hover { background: var(--danger-bg); text-decoration: underline; }
 

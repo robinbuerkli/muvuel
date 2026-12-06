@@ -9,7 +9,7 @@ mod paged;
 pub use formatter::format_json;
 pub use paged::{
     FindOptions, FindResult, PAGE_BYTES, Page, PagedJson, RecordPage, RecordResult, SourcePage,
-    TableQuery, find_draft, find_draft_from, find_text,
+    TableQuery, find_draft, find_draft_from, find_text, newline_count,
 };
 
 pub const MAX_BYTES: usize = 1024 * 1024;
