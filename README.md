@@ -4,8 +4,9 @@ A fast, local-first JSON workbench for inspecting and formatting large payloads,
 
 ![Muvuel showing example JSON beside its expandable structure tree, with the selected value’s JSON Pointer below.](docs/muvuel-screenshot.png)
 
-- Open JSON files up to 100 MiB. Edit drafts up to 1 MiB, or browse larger files in paged source and structure views.
+- Edit JSON drafts up to 1 MiB. Larger files open read-only. If the available index budget is too small, browse directly from disk and use literal Find or jump to a byte. Paste is limited to 16 MiB.
 - Jump from a tree value to its source, copy its JSON Pointer, or format JSON while preserving key order, duplicate keys, and number spellings.
+- Find keys, values, or raw source with `⌘F` or `Ctrl+F`. Open an array of objects as a records table to filter, sort, and export its rows. Use field paths like `/properties/status` for nested columns.
 - Resume your local workspace across launches. Open Commands with `⌘⇧P` or `Ctrl+Shift+P` to navigate and switch between system, light, and dark appearance.
 
 ## Records table preview
@@ -34,11 +35,17 @@ npm run desktop -- dev
 npm run verify
 ```
 
+Run `npm run test:desktop` to check desktop interactions and session recovery.
+
 Run the navigation benchmark with `npm run bench:navigation -- /path/to/fixture.json`. Keep the benchmark window in the foreground until it prints `NAVIGATION_BENCHMARK`. [20,000-record USGS fixture](https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson&starttime=2025-01-01&endtime=2026-01-01&eventtype=earthquake&orderby=time-asc&limit=20000) · [100 MiB fixture](https://samplefile.com/samples/document/json/)
+
+For Search and Records, generate both 100 MiB fixtures with `node ui/tests/analysis-fixtures.mjs /path/to/fixtures` and run the benchmark for each with `MUVUEL_BENCH_ANALYSIS=1`.
+
+Proposals for filtering, mapping, and other features live in [OpenSpec](openspec/changes/).
 
 ## Releases
 
-Desktop builds run nightly and can also be dispatched from Actions. To cut a release, update `version` in `src-tauri/tauri.conf.json` and push the matching `v` tag, such as `v0.1.0`. Review the draft release and its `SHA256SUMS` before publishing.
+Desktop builds run nightly and can also be dispatched from Actions. To cut a stable release, update `version` in `src-tauri/tauri.conf.json` and push the matching `v` tag, such as `v0.1.0`. Review the draft and its `SHA256SUMS` before publishing. A matching beta tag such as `v0.1.0-beta.1` publishes a prerelease once all three installers and the checksums are built.
 
 ## License
 

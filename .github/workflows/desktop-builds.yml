@@ -49,8 +49,9 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           version=$(node -p "require('./src-tauri/tauri.conf.json').version")
-          if [[ "$RELEASE_TAG" != "v$version" ]]; then
-            echo "Expected tag v$version, got $RELEASE_TAG" >&2
+          beta=${RELEASE_TAG#v$version-beta.}
+          if [[ "$RELEASE_TAG" != "v$version" && ! "$beta" =~ ^[1-9][0-9]*$ ]]; then
+            echo "Expected v$version or v$version-beta.N, got $RELEASE_TAG" >&2
             exit 1
           fi
       - name: Install Linux dependencies
@@ -83,7 +84,7 @@ jobs:
           retention-days: 14
 
   release:
-    name: Draft GitHub release
+    name: Publish beta or draft stable release
     if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: package
     runs-on: ubuntu-latest
@@ -101,18 +102,26 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
+          set -euo pipefail
           sha256sum -- *.dmg *.exe *.AppImage > SHA256SUMS
+          mode=(--draft)
+          if [[ "$RELEASE_TAG" == *-beta.* ]]; then
+            mode=(--prerelease --latest=false)
+          fi
           draft=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)
           case "$draft" in
             true)
               gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber ./*.dmg ./*.exe ./*.AppImage SHA256SUMS
+              if [[ "$RELEASE_TAG" == *-beta.* ]]; then
+                gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false "${mode[@]}"
+              fi
               ;;
             false)
               echo "Release $RELEASE_TAG is already published" >&2
               exit 1
               ;;
             *)
-              gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+              gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" "${mode[@]}" --verify-tag \
                 --title "Muvuel $RELEASE_TAG" --generate-notes ./*.dmg ./*.exe ./*.AppImage SHA256SUMS
               ;;
           esac
