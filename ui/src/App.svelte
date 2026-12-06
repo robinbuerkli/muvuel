@@ -6,6 +6,8 @@
   import Source from './Source.svelte';
   import Tree from './Tree.svelte';
   import Large from './Large.svelte';
+  import Palette from './Palette.svelte';
+  import type { Command } from './commands';
   import { pointer, type Node } from './tree';
 
   type View = 'source' | 'split' | 'tree';
@@ -18,6 +20,9 @@
   const maxBytes = 1024 * 1024;
   const maxPasteBytes = 16 * maxBytes;
   const panes = [{ view: 'source', label: 'Source' }, { view: 'tree', label: 'Structure' }] as const;
+  const mac = /Mac/.test(navigator.platform);
+  const mod = mac ? '⌘' : 'Ctrl+';
+  const paletteShortcut = mac ? '⌘⇧P' : 'Ctrl+Shift+P';
   const example = `{
   "request": {
     "id": 9007199254740993,
@@ -49,6 +54,9 @@
   let status = $state('Restoring session…');
   let error = $state('');
   let editor = $state<Source>();
+  let tree = $state<Tree>();
+  let largeView = $state<Large>();
+  let palette: Palette;
   let dragging = $state(false);
   let opening = $state(false);
   let exporting = $state(false);
@@ -65,6 +73,7 @@
   const diagnostic = $derived(result && 'diagnostic' in result ? result.diagnostic : undefined);
   const selected = $derived(nodes[active.selected ?? 0]);
   const path = $derived(selected ? pointer(nodes, active.selected ?? 0) : null);
+  const hasDraftText = $derived(!active.large && Boolean(active.source.trim()));
 
   let parsing = false;
   let queued: { id: number; source: string } | undefined;
@@ -165,7 +174,7 @@
     }).finally(async () => {
       ready = true;
       await tick();
-      if (!active.source) editor?.focus();
+      if (!active.source && !palette?.isOpen()) editor?.focus();
     });
     return () => {
       clearTimeout(saveTimer);
@@ -181,7 +190,7 @@
     }
     const tab = draft(title, source);
     insertTab(tab, activate);
-    if (!source) void tick().then(() => { if (activeId === tab.id) editor?.focus(); });
+    if (!source) void tick().then(() => { if (activeId === tab.id && !palette?.isOpen()) editor?.focus(); });
   }
 
   function insertTab(tab: Tab, activate: boolean) {
@@ -272,17 +281,34 @@
 
   function pasteLarge(event: ClipboardEvent) {
     if (!(event.target instanceof Element) || !event.target.closest('.source-editor')) return;
-    const source = event.clipboardData?.getData('text/plain') ?? '';
-    if (source.length <= maxBytes / 3) return;
+    if (routeLargePaste(event.clipboardData?.getData('text/plain') ?? '')) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  }
+
+  function routeLargePaste(source: string) {
+    if (source.length <= maxBytes / 3) return false;
     const bytes = source.length > maxPasteBytes ? source.length : new TextEncoder().encode(source).length;
-    if (bytes <= maxBytes) return;
-    event.preventDefault();
-    event.stopPropagation();
+    if (bytes <= maxBytes) return false;
     if (bytes > maxPasteBytes) {
       error = 'Use Open file for JSON larger than 16 MiB.';
-      return;
+    } else {
+      void openDocument((id) => invoke('paste_large', { id, title: 'Pasted JSON', source }));
     }
-    void openDocument((id) => invoke('paste_large', { id, title: 'Pasted JSON', source }));
+    return true;
+  }
+
+  async function pasteDraft() {
+    const target = commandContext();
+    let source: string;
+    try { source = await navigator.clipboard.readText(); }
+    catch { error = 'Clipboard access failed. Try pasting with your system shortcut.'; return; }
+    if (!source || target !== commandContext() || palette.isOpen()) return;
+    if (!routeLargePaste(source)) {
+      editor?.paste(source);
+      await focusPane('source');
+    }
   }
 
   async function importFile(file?: File) {
@@ -329,13 +355,14 @@
   }
 
   async function jump(start: number, end = start) {
+    const id = activeId;
     if (active.view === 'tree') changeView('split');
     await tick();
-    editor?.jump(start, end);
+    if (activeId === id && !palette.isOpen()) editor?.jump(start, end);
   }
 
   async function exportDraft() {
-    if (exporting || formatting !== null || !active.source) return;
+    if (exportDisabled()) return;
     exporting = true;
     const title = active.title.endsWith('.json') ? active.title : `${active.title}.json`;
     try { await invoke('export_draft', { title, source: active.source }); }
@@ -345,7 +372,7 @@
 
   async function formatDocument() {
     const { id, source, large, title } = active;
-    if (formatting !== null || exporting || (large ? !largeReady.has(id) : !source.trim())) return;
+    if (formatDisabled(Boolean(large))) return;
     formatting = id;
     error = '';
     try {
@@ -357,7 +384,7 @@
           editor?.replaceSource(formatted);
           if (active.view === 'tree') changeView('split');
           await tick();
-          if (active.id === id) editor?.focus();
+          if (active.id === id && !palette.isOpen()) editor?.focus();
         }
       }
     } catch (reason) {
@@ -372,8 +399,84 @@
     catch { error = 'Clipboard access failed.'; }
   }
 
+  function showSelected() { if (selected) return jump(selected.start, selected.end); }
+  function showDiagnostic() { if (diagnostic) return jump(diagnostic.offset); }
+  function copyValue() { if (selected) return copy(active.source.slice(selected.start, selected.end)); }
+  function copyPointer() { if (path !== null) return copy(path); }
+  function retrySave() { return save().catch(() => {}); }
+
+  async function focusPane(pane: 'source' | 'tree') {
+    const id = activeId;
+    if (active.view !== 'split' && active.view !== pane) changeView('split');
+    await tick();
+    if (id !== activeId || palette.isOpen()) return;
+    if (pane === 'source' && editor) editor.focus();
+    else {
+      const section = document.querySelector<HTMLElement>(pane === 'source' ? '.source-pane' : '.structure-pane');
+      (section?.querySelector<HTMLElement>(pane === 'source' ? 'pre' : '.tree-scroll') ?? section)?.focus();
+    }
+  }
+
+  function commandContext() { return `${activeId}:${ready}:${revision}`; }
+  const whenReady = () => ready ? undefined : 'Restore is in progress.';
+  const canAddTab = () => whenReady() ?? (tabs.length >= 12 ? 'Close a tab before opening another.' : undefined);
+  const selectedRequired = () => selected ? undefined : 'Select a value in Structure.';
+  const openDisabled = () => canAddTab() ?? (opening ? 'A file is opening.' : undefined);
+  const formatDisabled = (large: boolean) => whenReady() ?? (
+    Boolean(active.large) !== large ? (large ? 'Choose a read-only file.' : 'An editable draft is required.')
+    : exporting || formatting !== null ? 'Another export or format is running.'
+    : large ? (largeReady.has(active.id) ? undefined : 'Wait for the file to open.')
+    : hasDraftText ? undefined : 'Enter a JSON value first.');
+  const exportDisabled = () => whenReady() ?? (exporting || formatting !== null ? 'Another export or format is running.'
+    : active.large || !active.source ? 'An editable draft with content is required.' : undefined);
+  const openExample = () => addTab('Example.json', example);
+
+  const commands: Command[] = [
+    { id: 'open', label: 'Open File…', shortcut: `${mod}O`, disabled: openDisabled, run: openFile },
+    { id: 'new-tab', label: 'New Tab', aliases: ['scratch'], shortcut: `${mod}T`, disabled: canAddTab, run: () => addTab() },
+    { id: 'switch-tab', label: 'Switch Tab…', aliases: ['open tabs', 'go to tab'], disabled: () => whenReady() ?? (tabs.length < 2 ? 'Open another tab first.' : undefined),
+      pick: () => tabs.map((tab, index) => ({ id: `tab-${tab.id}`,
+        label: tabs.some((other) => other.id !== tab.id && other.title === tab.title) ? `${tab.title} · Tab ${index + 1}` : tab.title,
+        disabled: () => tabs.some((item) => item.id === tab.id) && activeId !== tab.id ? undefined : 'This tab is already active or unavailable.',
+        run: () => { switchTab(tab.id); void focusPane(tab.view === 'tree' ? 'tree' : 'source'); } })) },
+    { id: 'close-tab', label: 'Close Current Tab', disabled: whenReady,
+      run: () => { closeTab(activeId); void focusPane(active.view === 'tree' ? 'tree' : 'source'); } },
+    { id: 'example', label: 'Try an Example', disabled: canAddTab, run: openExample },
+    { id: 'format', label: 'Format JSON', aliases: ['pretty print', 'pretty', 'indent'], disabled: () => formatDisabled(false), run: formatDocument },
+    { id: 'formatted-copy', label: 'Save Formatted Copy…', aliases: ['format read-only'], disabled: () => formatDisabled(true), run: formatDocument },
+    { id: 'export', label: 'Export JSON…', aliases: ['save as'], shortcut: `${mod}S`, disabled: exportDisabled, run: exportDraft },
+    { id: 'paste', label: 'Paste JSON', shortcut: `${mod}V`, disabled: () => whenReady() ?? (!editor || active.large || !navigator.clipboard?.readText
+      ? 'Use your system paste shortcut in an editable draft.' : undefined), run: pasteDraft },
+    ...(['undo', 'redo'] as const).map((direction) => ({ id: direction, label: direction === 'undo' ? 'Undo Edit' : 'Redo Edit',
+      shortcut: direction === 'undo' ? `${mod}Z` : mac ? '⌘⇧Z' : 'Ctrl+Y', disabled: () => editor?.hasHistory(direction) ? undefined : `No edits to ${direction}.`,
+      run: () => { editor?.applyHistory(direction); void focusPane('source'); } })),
+    ...panes.flatMap(({ view, label }) => [
+      { id: `focus-${view}`, label: `Focus ${label}`, aliases: view === 'tree' ? ['focus tree'] : ['focus editor'], disabled: whenReady, run: () => focusPane(view) },
+      { id: `toggle-${view}`, label: `Toggle ${label} Pane`, aliases: [`show ${label}`, `hide ${label}`],
+        disabled: () => whenReady() ?? (active.view === view ? `${label} is the only visible pane.` : undefined), run: () => togglePane(view) }
+    ]),
+    { id: 'both-panes', label: 'Show Both Panes', aliases: ['split'], disabled: () => whenReady() ?? (active.view === 'split' ? 'Both panes are already visible.' : undefined), run: () => changeView('split') },
+    { id: 'show-source', label: 'Show Selected Value in Source', aliases: ['jump to source'], disabled: selectedRequired, run: showSelected },
+    { id: 'diagnostic', label: 'Show Diagnostic', aliases: ['parse error'], disabled: () => diagnostic ? undefined : 'No draft diagnostic.', run: showDiagnostic },
+    { id: 'copy-value', label: 'Copy JSON Value', aliases: ['copy value'], disabled: selectedRequired, run: copyValue },
+    { id: 'copy-pointer', label: 'Copy JSON Pointer', aliases: ['copy path'], disabled: () => selectedRequired() ?? (path === null ? 'Duplicate keys make this pointer ambiguous.' : undefined), run: copyPointer },
+    ...([true, false]).map((expand) => ({ id: expand ? 'expand' : 'collapse', label: expand ? 'Expand Selected Branch' : 'Collapse Selected Branch',
+      disabled: () => !selected?.children ? 'Select a branch in Structure.' : active.expanded.includes(active.selected ?? 0) === expand ? 'The branch is already in that state.' : undefined,
+      run: () => { toggleNode(active.selected ?? 0); return focusPane('tree'); } })),
+    { id: 'tree-parent', label: 'Go to Parent Value', disabled: () => selected?.parent == null ? 'Select a value with a parent.' : undefined,
+      run: async () => { const parent = selected?.parent; const id = activeId; await focusPane('tree'); if (id === activeId && parent != null) tree?.reveal(parent); } },
+    { id: 'retry-save', label: 'Retry Session Save', disabled: () => status === 'Save failed' ? undefined : 'There is no failed save to retry.', run: retrySave },
+  ];
+  const paletteCommands = $derived(largeView ? [...commands, ...largeView.getCommands()] : commands);
+
   function shortcuts(event: KeyboardEvent) {
-    if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+    if (!(event.metaKey || event.ctrlKey) || event.altKey || event.defaultPrevented || event.isComposing) return;
+    if (event.shiftKey && event.key.toLowerCase() === 'p') {
+      event.preventDefault();
+      if (!event.repeat) palette.open();
+      return;
+    }
+    if (palette.isOpen()) return;
     switch (event.key.toLowerCase()) {
       case 'o': void openFile(); break;
       case 't': addTab(); break;
@@ -392,8 +495,11 @@
 <header class="topbar">
   <div class="brand"><span class="mark" aria-hidden="true">&#123; &#125;</span><strong>JSON Workbench</strong></div>
   <div class="actions">
-    <button type="button" disabled={!ready || opening} onclick={openFile}><span class:busy={opening}>{opening ? 'Opening…' : 'Open file'}</span><span class="shortcut">⌘ O</span></button>
-    <button type="button" disabled={!ready} onclick={() => addTab()}>New tab<span class="shortcut">⌘ T</span></button>
+    <button type="button" disabled={Boolean(openDisabled())} title={openDisabled()} onclick={openFile}><span class:busy={opening}>{opening ? 'Opening…' : 'Open file'}</span><span class="shortcut">{mod}O</span></button>
+    <button type="button" disabled={Boolean(canAddTab())} title={canAddTab()} onclick={() => addTab()}>New tab<span class="shortcut">{mod}T</span></button>
+    <button type="button" aria-label="Command Palette" title={`Command Palette (${paletteShortcut})`} onclick={() => palette.open()}>
+      Commands<span class="shortcut">{paletteShortcut}</span>
+    </button>
   </div>
 </header>
 
@@ -412,14 +518,14 @@
     <div class="actions">
       {#if active.large}
         <span class="read-only">Read-only · {(active.large.bytes / (1024 * 1024)).toFixed(1)} MiB</span>
-        <button type="button" disabled={!largeReady.has(active.id) || formatting !== null} onclick={formatDocument}>
+        <button type="button" disabled={Boolean(formatDisabled(true))} onclick={formatDocument}>
           <span class:busy={formatting === active.id}>{formatting === active.id ? 'Saving formatted copy…' : 'Save formatted copy'}</span>
         </button>
       {:else}
-        <button type="button" disabled={!ready || !active.source.trim() || exporting || formatting !== null} onclick={formatDocument}>
+        <button type="button" disabled={Boolean(formatDisabled(false))} onclick={formatDocument}>
           <span class:busy={formatting === active.id}>{formatting === active.id ? 'Formatting…' : 'Format JSON'}</span>
         </button>
-        <button type="button" disabled={!ready || !active.source || exporting || formatting !== null} onclick={exportDraft}>Export JSON</button>
+        <button type="button" disabled={Boolean(exportDisabled())} onclick={exportDraft}>Export JSON</button>
       {/if}
     </div>
     <div class="pane-toggles" role="group" aria-label="Visible panes">
@@ -438,7 +544,7 @@
 
 {#if error}
   <div class="notice" role="alert"><span>{error}</span>
-    {#if status === 'Save failed'}<button type="button" onclick={() => void save().catch(() => {})}>Retry save</button>{/if}
+    {#if status === 'Save failed'}<button type="button" onclick={retrySave}>Retry save</button>{/if}
     {#if closeFailed}
       <button type="button" onclick={() => getCurrentWindow().destroy()}>Quit without saving</button>
     {/if}
@@ -448,7 +554,7 @@
 
 {#if active.large}
   {#key active.id}
-    <Large id={active.id} bytes={active.large.bytes} view={active.view} scope={active.scope ?? 0} offset={active.page ?? 0}
+    <Large bind:this={largeView} id={active.id} bytes={active.large.bytes} view={active.view} scope={active.scope ?? 0} offset={active.page ?? 0}
       position={active.cursor} ready={loadLarge}
       browse={(scope, offset) => { active.scope = scope; active.page = offset; changed(); }}
       locate={(position) => { active.cursor = position; changed(); }}
@@ -456,7 +562,7 @@
   {/key}
 {:else}
 <main class="workbench" class:split={active.view === 'split'}>
-  <section class="pane source-pane" class:hidden={active.view === 'tree'} aria-label="Source">
+  <section class="pane source-pane" class:hidden={active.view === 'tree'} aria-label="Source" tabindex="-1">
     <div class="pane-head"><h2>Source</h2><span>UTF-8</span></div>
     {#if ready}
       {#key active.id}
@@ -464,32 +570,32 @@
           onMove={(cursor) => { if (cursor !== active.cursor) { active.cursor = cursor; changed(); } }} />
       {/key}
     {/if}
-    {#if diagnostic}<button type="button" class="diagnostic" onclick={() => jump(diagnostic.offset)}>{diagnostic.message}</button>{/if}
+    {#if diagnostic}<button type="button" class="diagnostic" onclick={showDiagnostic}>{diagnostic.message}</button>{/if}
   </section>
 
   {#if active.view !== 'source'}
-    <section class="pane structure-pane" aria-label="Structure">
+    <section class="pane structure-pane" aria-label="Structure" tabindex="-1">
       <div class="pane-head"><h2>Structure</h2>{#if nodes.length}<span>{nodes.length.toLocaleString()} values</span>{/if}</div>
       {#if nodes.length}
         {#key active.id}
-          <Tree {nodes} expanded={active.expanded} selected={active.selected} choose={selectNode} toggle={toggleNode} />
+          <Tree bind:this={tree} {nodes} expanded={active.expanded} selected={active.selected} choose={selectNode} toggle={toggleNode} />
         {/key}
         {#if selected}
           <div class="inspector">
             <div><h2>Selected value</h2><span class={`type ${selected.kind}`}>{selected.kind}</span></div>
             <code title={path ?? 'Duplicate keys make this pointer ambiguous'}>{path === null ? 'Ambiguous pointer' : path || '(root)'}</code>
             <div class="inspector-actions">
-              <button type="button" onclick={() => jump(selected.start, selected.end)}>Show in source</button>
-              <button type="button" disabled={path === null} onclick={() => copy(path ?? '')}>Copy pointer</button>
-              <button type="button" onclick={() => copy(active.source.slice(selected.start, selected.end))}>Copy value</button>
+              <button type="button" onclick={showSelected}>Show in source</button>
+              <button type="button" disabled={path === null} onclick={copyPointer}>Copy pointer</button>
+              <button type="button" onclick={copyValue}>Copy value</button>
             </div>
           </div>
         {/if}
       {:else if diagnostic}
-        <div class="empty"><p>Structure unavailable</p><button type="button" onclick={() => jump(diagnostic.offset)}>Show diagnostic</button></div>
-      {:else if ready && !active.source.trim()}
+        <div class="empty"><p>Structure unavailable</p><button type="button" onclick={showDiagnostic}>Show diagnostic</button></div>
+      {:else if ready && !hasDraftText}
         <div class="empty"><span class="empty-braces" aria-hidden="true">&#123; &#125;</span><p>Paste or open JSON</p>
-          <button type="button" onclick={() => addTab('Example.json', example)}>Try an example</button></div>
+          <button type="button" onclick={openExample}>Try an example</button></div>
       {:else if ready}
         <div class="empty" role="status"><span class="busy">Reading JSON…</span></div>
       {/if}
@@ -499,4 +605,5 @@
 {/if}
 
 <footer><span class="save-status" class:busy={!ready} role="status">{opening ? 'Opening JSON…' : status}</span><span>{diagnostic ? 'Invalid or unsupported JSON' : nodes.length ? 'Valid JSON' : 'JSON'}</span></footer>
+<Palette bind:this={palette} commands={paletteCommands} context={commandContext} />
 {#if dragging}<div class="drop-zone" aria-hidden="true">Drop a JSON file</div>{/if}

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
+  import type { Command } from './commands';
 
   type Row = { id: number; label: string; kind: string; preview: string; children: number; start: number; duplicate: boolean };
   type Page = { scope: Row; parent: number | null; parentOffset: number; offset: number; rows: Row[] };
@@ -24,15 +25,45 @@
   let failure = $state('');
   let result = $state.raw<Page | { diagnostic: Diagnostic }>();
   let source = $state.raw<Source>();
+  let sourcePosition = $state<number>();
   let treeError = $state('');
   let sourceError = $state('');
   let paging = $state(false);
   let marker = $state<HTMLElement>();
+  let rowInput = $state<HTMLInputElement>();
   const page = $derived(result && 'rows' in result ? result : undefined);
   const diagnostic = $derived(result && 'diagnostic' in result ? result.diagnostic : undefined);
   const markLength = $derived((source?.text.codePointAt(source.anchor) ?? 0) > 0xffff ? 2 : 1);
   const showSource = $derived(view !== 'tree');
   const showStructure = $derived(view !== 'source');
+  const sourceUnavailable = () => showSource && source && sourcePosition === position && !sourceError ? undefined : 'Open Source and wait for its page.';
+  const branchUnavailable = () => showStructure && page && !paging && !treeError ? undefined : 'Open Structure and wait for its page.';
+  const previousSourceUnavailable = () => sourceUnavailable() ?? (source?.start === 0 ? 'Already at the first source page.' : undefined);
+  const nextSourceUnavailable = () => sourceUnavailable() ?? (source && source.end >= bytes ? 'Already at the last source page.' : undefined);
+  const previousBranchUnavailable = () => branchUnavailable() ?? (page?.offset === 0 ? 'Already at the first structure page.' : undefined);
+  const nextBranchUnavailable = () => branchUnavailable() ?? (page && page.offset + page.rows.length >= page.scope.children ? 'Already at the last structure page.' : undefined);
+  const parentUnavailable = () => branchUnavailable() ?? (page?.parent == null ? 'This branch has no parent.' : undefined);
+
+  function previousSource() { if (!previousSourceUnavailable() && source) locate(Math.max(0, source.start - 8192)); }
+  function nextSource() { if (!nextSourceUnavailable() && source) locate(source.end); }
+  function previousBranch() { if (!previousBranchUnavailable() && page) browse(scope, Math.max(0, page.offset - page.rows.length)); }
+  function nextBranch() { if (!nextBranchUnavailable() && page) browse(scope, page.offset + page.rows.length); }
+  function goToParent() { if (!parentUnavailable() && page?.parent != null) browse(page.parent, page.parentOffset); }
+  function showBranch() { if (!branchUnavailable() && page) jump(page.scope.start); }
+  function showDiagnostic() { if (diagnostic) jump(diagnostic.offset); }
+
+  const commands: Command[] = [
+    { id: 'previous-source-page', label: 'Previous Source Page', disabled: previousSourceUnavailable, run: previousSource },
+    { id: 'next-source-page', label: 'Next Source Page', disabled: nextSourceUnavailable, run: nextSource },
+    { id: 'previous-structure-page', label: 'Previous Structure Page', disabled: previousBranchUnavailable, run: previousBranch },
+    { id: 'next-structure-page', label: 'Next Structure Page', disabled: nextBranchUnavailable, run: nextBranch },
+    { id: 'structure-parent', label: 'Go to Parent Branch', disabled: parentUnavailable, run: goToParent },
+    { id: 'source-branch', label: 'Show Current Branch in Source', aliases: ['jump to source'], disabled: branchUnavailable, run: showBranch },
+    { id: 'source-diagnostic', label: 'Show Read-Only Diagnostic', aliases: ['parse error'], disabled: () => diagnostic ? undefined : 'No read-only diagnostic.', run: showDiagnostic },
+    { id: 'structure-row', label: 'Go to Row…', disabled: () => branchUnavailable() ?? (rowInput ? undefined : 'All rows are on this page.'), run: () => rowInput?.focus() },
+  ];
+
+  export function getCommands() { return commands; }
 
   function goToChild(event: SubmitEvent) {
     event.preventDefault();
@@ -71,7 +102,10 @@
     let current = true;
     sourceError = '';
     void invoke<Source>('large_source', query).then((next) => {
-      if (current) source = next;
+      if (current) {
+        source = next;
+        sourcePosition = query.position;
+      }
     }, (error: unknown) => {
       if (current) sourceError = String(error);
     });
@@ -90,7 +124,7 @@
     <div class="empty" role="status"><span class="busy">Indexing JSON…</span></div>
   {:else}
     {#if showSource}
-      <section class="pane source-pane" aria-label="Read-only source">
+      <section class="pane source-pane" aria-label="Read-only source" tabindex="-1">
         <div class="pane-head">
           <h2>Source</h2>
           {#if source}<span>Bytes {(source.start + 1).toLocaleString()}–{source.end.toLocaleString()} of {bytes.toLocaleString()}</span>{/if}
@@ -99,11 +133,11 @@
           <div class="empty" role="alert">{sourceError}</div>
         {:else if source}
           {#key source}
-            <pre class="large-source"><code>{source.text.slice(0, source.anchor)}<mark bind:this={marker}>{source.text.slice(source.anchor, source.anchor + markLength)}</mark>{source.text.slice(source.anchor + markLength)}</code></pre>
+            <pre class="large-source" tabindex="-1"><code>{source.text.slice(0, source.anchor)}<mark bind:this={marker}>{source.text.slice(source.anchor, source.anchor + markLength)}</mark>{source.text.slice(source.anchor + markLength)}</code></pre>
           {/key}
           <nav class="page-nav" aria-label="Source pages">
-            <button type="button" disabled={source.start === 0} onclick={() => locate(Math.max(0, source!.start - 8192))}>Previous</button>
-            <button type="button" disabled={source.end >= bytes} onclick={() => locate(source!.end)}>Next</button>
+            <button type="button" disabled={Boolean(previousSourceUnavailable())} onclick={previousSource}>Previous</button>
+            <button type="button" disabled={Boolean(nextSourceUnavailable())} onclick={nextSource}>Next</button>
           </nav>
         {:else}
           <div class="empty" role="status"><span class="busy">Reading source…</span></div>
@@ -112,7 +146,7 @@
     {/if}
 
     {#if showStructure}
-      <section class="pane structure-pane" aria-label="Read-only structure">
+      <section class="pane structure-pane" aria-label="Read-only structure" tabindex="-1">
         <div class="pane-head">
           <h2>Structure</h2>
           {#if page}<span>{page.scope.children.toLocaleString()} children</span>{/if}
@@ -122,18 +156,18 @@
         {:else if diagnostic}
           <div class="empty" role="alert">
             <p>{diagnostic.message}</p>
-            <button type="button" onclick={() => jump(diagnostic.offset)}>Show in source</button>
+            <button type="button" onclick={showDiagnostic}>Show in source</button>
           </div>
         {:else if page}
           <nav class="page-nav" aria-label="Current branch">
             {#if page.parent !== null}
-              <button type="button" disabled={paging} onclick={() => browse(page!.parent!, page!.parentOffset)}>Parent</button>
+              <button type="button" disabled={Boolean(parentUnavailable())} onclick={goToParent}>Parent</button>
             {/if}
             <code title={page.scope.label}>{page.scope.label}</code>
-            <button type="button" onclick={() => jump(page!.scope.start)}>Show in source</button>
+            <button type="button" disabled={Boolean(branchUnavailable())} onclick={showBranch}>Show in source</button>
           </nav>
           {#key page}
-            <div class="tree-scroll" aria-busy={paging}>
+            <div class="tree-scroll" aria-busy={paging} tabindex="-1">
               {#if page.rows.length === 0}
                 <div class="leaf-value"><code>{page.scope.preview}</code></div>
               {:else}
@@ -155,12 +189,11 @@
           {/key}
           {#if page.scope.children > page.rows.length || page.offset > 0}
             <nav class="page-nav" aria-label="Structure pages">
-              <button type="button" disabled={paging || page.offset === 0} onclick={() => browse(scope, Math.max(0, page!.offset - page!.rows.length))}>Previous</button>
+              <button type="button" disabled={Boolean(previousBranchUnavailable())} onclick={previousBranch}>Previous</button>
               <span>{(page.offset + 1).toLocaleString()}–{(page.offset + page.rows.length).toLocaleString()}</span>
-              <button type="button" disabled={paging || page.offset + page.rows.length >= page.scope.children}
-                onclick={() => browse(scope, page!.offset + page!.rows.length)}>Next</button>
+              <button type="button" disabled={Boolean(nextBranchUnavailable())} onclick={nextBranch}>Next</button>
               <form onsubmit={goToChild}>
-                <input type="number" name="child" min="1" max={page.scope.children}
+                <input bind:this={rowInput} type="number" name="child" min="1" max={page.scope.children}
                   placeholder="Row" aria-label="Go to row number" required />
                 <button type="submit" disabled={paging}>Go</button>
               </form>

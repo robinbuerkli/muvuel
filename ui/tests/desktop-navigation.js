@@ -13,6 +13,12 @@ const tabs = () => [...document.querySelectorAll('.document-tab')];
 const branch = () => find('nav[aria-label="Current branch"] code')?.textContent;
 const inBranch = (name) => branch() === name && tree()?.getAttribute('aria-busy') === 'false';
 const sourcePane = () => find('button[aria-label="Source pane"]');
+const paletteInput = () => find('dialog[open] input[role="combobox"]');
+const mac = /Mac/.test(navigator.platform);
+
+function key(target, key, modifiers = {}) {
+  target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...modifiers }));
+}
 
 async function until(predicate, description) {
   const deadline = performance.now() + 15_000;
@@ -39,9 +45,30 @@ async function sample(name, action) {
     const elapsed = await action(index);
     if (index >= warmups) times.push(elapsed);
   }
+  return summarize(name, times);
+}
+
+function summarize(name, times) {
   times.sort((a, b) => a - b);
   const percentile = (fraction) => Number(times[Math.ceil(fraction * times.length) - 1].toFixed(1));
   return { action: name, trials: times.length, p50Ms: percentile(0.50), p95Ms: percentile(0.95) };
+}
+
+async function paletteTrial() {
+  const opened = await measure(() => key(document.activeElement, 'p', { shiftKey: true, metaKey: mac, ctrlKey: !mac }),
+    () => paletteInput() && document.activeElement === paletteInput(), 'focused command palette');
+  const filtered = await measure(() => {
+    paletteInput().value = 'focus structure';
+    paletteInput().dispatchEvent(new Event('input', { bubbles: true }));
+  }, () => find('#command-focus-tree[aria-selected="true"]') && !find('#command-new-tab'), 'command results');
+  const navigated = await measure(() => key(paletteInput(), 'Enter'),
+    () => !paletteInput() && document.activeElement === tree(), 'focused Structure pane');
+  return [opened, filtered, navigated];
+}
+
+function paletteResults(measurements, suffix = '') {
+  const names = ['Open command palette', 'Filter commands', 'Focus pane through palette'];
+  return names.map((name, index) => summarize(name + suffix, measurements.map((trial) => trial[index])));
 }
 
 async function benchmark() {
@@ -119,7 +146,16 @@ async function benchmark() {
     await until(() => find('.cm-editor'), 'the scratch tab');
     return measure(() => fixture.click(), () => inBranch(browseBranch) && marker(), 'the loaded read-only tab');
   }));
-  results.push(await sample('Jump to source during another import', async () => {
+  const idlePalette = [];
+  for (let index = 0; index < trials + warmups; index++) {
+    await delay(index % 16);
+    const timings = await paletteTrial();
+    if (index >= warmups) idlePalette.push(timings);
+  }
+  results.push(...paletteResults(idlePalette));
+
+  const importingPalette = [];
+  results.push(await sample('Jump to source during another import', async (index) => {
     initial.click();
     await until(() => find('.cm-editor'), 'the scratch tab');
     open().click();
@@ -127,11 +163,18 @@ async function benchmark() {
     await until(() => inBranch(browseBranch) && marker(), 'the loaded tab during import');
     if (!open().disabled) throw new Error('The secondary import finished before the measured interaction.');
     const elapsed = await jump();
+    const timings = await paletteTrial();
+    if (index >= warmups) importingPalette.push(timings);
     if (!open().disabled) throw new Error('The secondary import finished before the measured frame.');
-    await until(() => !open().disabled && tabs().length === 3, 'the secondary import');
+    await until(() => {
+      const error = find('.notice[role="alert"]');
+      if (error) throw new Error(`The secondary import failed: ${error.innerText}`);
+      return !open().disabled && tabs().length === 3;
+    }, `secondary import ${index + 1}`);
     tabs()[2].querySelector('.close').click();
     return elapsed;
   }));
+  results.push(...paletteResults(importingPalette, ' during import'));
   return { fixture: fixture.title, firstOpenMs: Number(firstOpenMs.toFixed(1)), webview: navigator.userAgent, results };
 }
 

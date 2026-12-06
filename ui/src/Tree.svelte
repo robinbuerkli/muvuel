@@ -27,6 +27,8 @@
     if (top + rowHeight > y + height) viewport.scrollTop = top + rowHeight - height;
   }
 
+  export function reveal(index: number) { move(rows.indexOf(index)); }
+
   function navigate(event: KeyboardEvent) {
     if (active === undefined) return;
     const position = rows.indexOf(active);

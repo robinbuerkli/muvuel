@@ -15,6 +15,8 @@ Paste into the focused editor, open or drop a UTF-8 file, or use **Try an exampl
 
 Use **Format JSON** to indent a draft with two spaces and undo it like any edit. For a read-only file, use **Save formatted copy**. Formatting preserves key order, duplicate keys, number spellings, and string escapes.
 
+Open **Commands** with `⌘⇧P` on macOS or `Ctrl+Shift+P` on Windows and Linux. Search by action name or alias, then use the arrow keys and Enter to run it. Try `pretty`, `copy path`, or `switch tab`.
+
 ## Preview limits
 
 - Edit up to 1 MiB of UTF-8 source with up to 10,000 values in the editable tree. Open files up to 100 MiB. Pasted or dropped payloads up to 16 MiB can open in their own read-only tab.
@@ -39,6 +41,6 @@ npm run bench:navigation -- /path/to/usgs-earthquakes-20000.json
 npm run bench:navigation -- /path/to/json-sample-100mb.json
 ```
 
-It reports initial open time and p50 and p95 in milliseconds from a scripted interaction to the WebKit frame after the expected UI state appears. Each action has 20 measured trials after warmup. Both fixtures exercise branch navigation, opening and closing the Source pane, source jumps, tab switches, and a source jump during a second import. The large array also exercises structure scrolling and paging. The large string exercises source scrolling and paging. Compare the results with the provisional 50 ms p95 navigation target. Packaged release builds and physical display latency need their own measurements.
+It reports initial open time and p50 and p95 in milliseconds from a scripted interaction to the WebKit frame after the expected UI state appears. Each action has 20 measured trials after warmup. Both fixtures exercise branch navigation, opening and closing the Source pane, source jumps, tab switches, and a source jump during a second import. The palette is measured at idle and during import. The large array also exercises structure scrolling and paging. The large string exercises source scrolling and paging. Compare the results with the provisional 50 ms p95 navigation target. Packaged release builds and physical display latency need their own measurements.
 
 Code is available under either [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).

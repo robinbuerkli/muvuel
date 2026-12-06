@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { defaultKeymap, history, historyKeymap, isolateHistory } from '@codemirror/commands';
+  import { defaultKeymap, history, historyKeymap, isolateHistory, redo, redoDepth, undo, undoDepth } from '@codemirror/commands';
   import { json } from '@codemirror/lang-json';
   import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
   import { EditorState } from '@codemirror/state';
@@ -27,8 +27,20 @@
 
   let host: HTMLDivElement;
   let editor: EditorView | undefined;
+  let canUndo = $state(false);
+  let canRedo = $state(false);
 
   export function focus() { editor?.focus(); }
+
+  export function hasHistory(direction: 'undo' | 'redo') { return direction === 'undo' ? canUndo : canRedo; }
+
+  export function applyHistory(direction: 'undo' | 'redo') {
+    if (editor) (direction === 'undo' ? undo : redo)(editor);
+  }
+
+  export function paste(text: string) {
+    if (editor) editor.dispatch(editor.state.replaceSelection(text), { userEvent: 'input.paste' });
+  }
 
   export function replaceSource(source: string) {
     if (!editor) return;
@@ -61,6 +73,8 @@
             transaction.docChanged && transaction.newDoc.length > maxBytes / 3 && !canEdit(transaction.newDoc.toString())
               ? [] : transaction),
           EditorView.updateListener.of((update) => {
+            canUndo = undoDepth(update.state) > 0;
+            canRedo = redoDepth(update.state) > 0;
             if (update.docChanged) onEdit(update.state.doc.toString());
             if (update.selectionSet) onMove(update.state.selection.main.head);
           }),
