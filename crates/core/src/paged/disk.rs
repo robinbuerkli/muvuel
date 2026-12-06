@@ -67,14 +67,15 @@ impl Node {
         bytes[..8].copy_from_slice(&self.start.to_le_bytes());
         bytes[8..16].copy_from_slice(&self.value.to_le_bytes());
         bytes[16..24].copy_from_slice(&self.end.to_le_bytes());
-        for (slot, value) in bytes[24..44].chunks_exact_mut(4).zip([
+        let (slots, _) = bytes[24..44].as_chunks_mut::<4>();
+        for (slot, value) in slots.iter_mut().zip([
             self.parent,
             self.ordinal,
             self.after,
             self.children,
             self.checkpoint,
         ]) {
-            slot.copy_from_slice(&value.to_le_bytes());
+            *slot = value.to_le_bytes();
         }
         bytes[44] = self.kind;
         bytes
