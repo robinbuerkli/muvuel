@@ -74,10 +74,26 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: '1'
         shell: bash
         run: npm run desktop -- build --ci --target "$BUILD_TARGET" --bundles "$BUILD_BUNDLE" -- --locked
+      - name: Prepare portable Windows executable
+        if: runner.os == 'Windows'
+        env:
+          BUILD_TARGET: ${{ matrix.target }}
+        shell: bash
+        run: cp "target/$BUILD_TARGET/release/muvuel.exe" "target/$BUILD_TARGET/release/muvuel-windows-x64-portable.exe"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: muvuel-${{ matrix.platform }}-${{ github.sha }}
           path: target/${{ matrix.target }}/release/bundle/${{ matrix.bundle }}/*.${{ matrix.extension }}
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+          retention-days: 14
+      - name: Upload portable Windows executable
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: muvuel-windows-x64-portable-${{ github.sha }}
+          path: target/${{ matrix.target }}/release/muvuel-windows-x64-portable.exe
           if-no-files-found: error
           overwrite: true
           compression-level: 0
@@ -94,16 +110,17 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: muvuel-*-${{ github.sha }}
-          path: installers
+          path: packages
           merge-multiple: true
-      - name: Attach installers and checksums
-        working-directory: installers
+      - name: Attach packages and checksums
+        working-directory: packages
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          sha256sum -- *.dmg *.exe *.AppImage > SHA256SUMS
+          packages=(./*.dmg ./*-setup.exe ./muvuel-windows-x64-portable.exe ./*.AppImage)
+          sha256sum -- "${packages[@]#./}" > SHA256SUMS
           mode=(--draft)
           if [[ "$RELEASE_TAG" == *-beta.* ]]; then
             mode=(--prerelease --latest=false)
@@ -111,7 +128,7 @@ jobs:
           draft=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)
           case "$draft" in
             true)
-              gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber ./*.dmg ./*.exe ./*.AppImage SHA256SUMS
+              gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber "${packages[@]}" SHA256SUMS
               if [[ "$RELEASE_TAG" == *-beta.* ]]; then
                 gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false "${mode[@]}"
               fi
@@ -122,6 +139,6 @@ jobs:
               ;;
             *)
               gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" "${mode[@]}" --verify-tag \
-                --title "Muvuel $RELEASE_TAG" --generate-notes ./*.dmg ./*.exe ./*.AppImage SHA256SUMS
+                --title "Muvuel $RELEASE_TAG" --generate-notes "${packages[@]}" SHA256SUMS
               ;;
           esac

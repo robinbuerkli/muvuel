@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Muvuel</title>
+  <defs>
+    <linearGradient id="tile" x1="180" y1="96" x2="844" y2="928" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#11695e"/>
+      <stop offset="1" stop-color="#142e36"/>
+    </linearGradient>
+  </defs>
+  <rect x="80" y="80" width="864" height="864" rx="202" fill="url(#tile)"/>
+  <rect x="86" y="86" width="852" height="852" rx="196" fill="none" stroke="#d7fff2" stroke-opacity=".2" stroke-width="12"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="54">
+    <path d="M374 322h-20a57 57 0 0 0-57 57v59c0 40-24 74-62 74 38 0 62 34 62 74v59a57 57 0 0 0 57 57h20" stroke="#e4f7ef"/>
+    <path d="M650 322h20a57 57 0 0 1 57 57v59c0 40 24 74 62 74-38 0-62 34-62 74v59a57 57 0 0 1-57 57h-20" stroke="#e4f7ef"/>
+    <path d="M430 610h52a74 74 0 0 0 74-74V432m-62 62 62-62 62 62" stroke="#ffd18a"/>
+  </g>
+</svg>
