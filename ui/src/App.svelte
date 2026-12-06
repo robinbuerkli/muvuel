@@ -17,7 +17,7 @@
 
   const maxBytes = 1024 * 1024;
   const maxPasteBytes = 16 * maxBytes;
-  const views: View[] = ['source', 'split', 'tree'];
+  const panes = [{ view: 'source', label: 'Source' }, { view: 'tree', label: 'Structure' }] as const;
   const example = `{
   "request": {
     "id": 9007199254740993,
@@ -311,6 +311,12 @@
     changed();
   }
 
+  function togglePane(pane: 'source' | 'tree') {
+    if (active.view === pane) return;
+    const other = pane === 'source' ? 'tree' : 'source';
+    changeView(active.view === 'split' ? other : 'split');
+  }
+
   function selectNode(index: number) {
     if (active.selected === index) return;
     active.selected = index;
@@ -391,34 +397,42 @@
   </div>
 </header>
 
-<nav class="tabs" aria-label="Open documents">
-  {#each tabs as tab (tab.id)}
-    <div class="document-tab" class:current={activeId === tab.id}>
-      <button type="button" class="tab-label" title={tab.title} aria-current={activeId === tab.id ? 'page' : undefined}
-        onclick={() => switchTab(tab.id)} disabled={!ready}><span aria-hidden="true">&#123;&#125;</span>{tab.title}</button>
-      <button type="button" class="close" aria-label={`Close ${tab.title}`} onclick={() => closeTab(tab.id)} disabled={!ready}>×</button>
-    </div>
-  {/each}
-</nav>
-
-<div class="workbar">
-  <div class="view-switch" role="group" aria-label="Document view">
-    {#each views as view}
-      <button type="button" aria-pressed={active.view === view} onclick={() => changeView(view)} disabled={!ready}>{view}</button>
+<div class="document-bar">
+  <nav class="tabs" aria-label="Open documents">
+    {#each tabs as tab (tab.id)}
+      <div class="document-tab" class:current={activeId === tab.id}>
+        <button type="button" class="tab-label" title={tab.title} aria-current={activeId === tab.id ? 'page' : undefined}
+          onclick={() => switchTab(tab.id)} disabled={!ready}><span aria-hidden="true">&#123;&#125;</span>{tab.title}</button>
+        <button type="button" class="close" aria-label={`Close ${tab.title}`} onclick={() => closeTab(tab.id)} disabled={!ready}>×</button>
+      </div>
     {/each}
-  </div>
-  <div class="actions">
-    {#if active.large}
-      <span class="read-only">Read-only · {(active.large.bytes / (1024 * 1024)).toFixed(1)} MiB</span>
-      <button type="button" disabled={!largeReady.has(active.id) || formatting !== null} onclick={formatDocument}>
-        <span class:busy={formatting === active.id}>{formatting === active.id ? 'Saving formatted copy…' : 'Save formatted copy'}</span>
-      </button>
-    {:else}
-      <button type="button" disabled={!ready || !active.source.trim() || exporting || formatting !== null} onclick={formatDocument}>
-        <span class:busy={formatting === active.id}>{formatting === active.id ? 'Formatting…' : 'Format JSON'}</span>
-      </button>
-      <button type="button" disabled={!ready || !active.source || exporting || formatting !== null} onclick={exportDraft}>Export JSON</button>
-    {/if}
+  </nav>
+
+  <div class="document-tools">
+    <div class="actions">
+      {#if active.large}
+        <span class="read-only">Read-only · {(active.large.bytes / (1024 * 1024)).toFixed(1)} MiB</span>
+        <button type="button" disabled={!largeReady.has(active.id) || formatting !== null} onclick={formatDocument}>
+          <span class:busy={formatting === active.id}>{formatting === active.id ? 'Saving formatted copy…' : 'Save formatted copy'}</span>
+        </button>
+      {:else}
+        <button type="button" disabled={!ready || !active.source.trim() || exporting || formatting !== null} onclick={formatDocument}>
+          <span class:busy={formatting === active.id}>{formatting === active.id ? 'Formatting…' : 'Format JSON'}</span>
+        </button>
+        <button type="button" disabled={!ready || !active.source || exporting || formatting !== null} onclick={exportDraft}>Export JSON</button>
+      {/if}
+    </div>
+    <div class="pane-toggles" role="group" aria-label="Visible panes">
+      {#each panes as pane}
+        {@const onlyPane = active.view === pane.view}
+        <button type="button" aria-label={`${pane.label} pane`} aria-pressed={onlyPane || active.view === 'split'}
+          aria-disabled={onlyPane} disabled={!ready}
+          title={onlyPane ? `${pane.label} is the only visible pane` : `${active.view === 'split' ? 'Hide' : 'Show'} ${pane.label.toLowerCase()}`}
+          onclick={() => togglePane(pane.view)}>
+          <span class={`pane-icon ${pane.view}-icon`} aria-hidden="true"></span>
+        </button>
+      {/each}
+    </div>
   </div>
 </div>
 

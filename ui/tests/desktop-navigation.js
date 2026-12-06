@@ -12,7 +12,7 @@ const source = () => find('section[aria-label="Read-only source"] pre');
 const tabs = () => [...document.querySelectorAll('.document-tab')];
 const branch = () => find('nav[aria-label="Current branch"] code')?.textContent;
 const inBranch = (name) => branch() === name && tree()?.getAttribute('aria-busy') === 'false';
-const view = (name) => [...document.querySelectorAll('.view-switch button')].find((button) => button.textContent === name);
+const sourcePane = () => find('button[aria-label="Source pane"]');
 
 async function until(predicate, description) {
   const deadline = performance.now() + 15_000;
@@ -85,8 +85,17 @@ async function benchmark() {
     }));
   }
   const browseBranch = branch();
-  view('split').click();
-  await until(() => marker(), 'split source');
+  sourcePane().click();
+  await until(() => marker(), 'source beside structure');
+  results.push(await sample('Toggle source pane beside structure', (index) => {
+    const show = index % 2 === 1;
+    return measure(() => sourcePane().click(), () => inBranch(browseBranch) && Boolean(marker()) === show,
+      show ? 'both panes' : 'structure only');
+  }));
+  if (!marker()) {
+    sourcePane().click();
+    await until(() => marker(), 'source beside structure');
+  }
   if (!wide) {
     results.push(await sample('Scroll within a source page', (index) => scroll(source(), index)));
     results.push(await sample('Change source page', (index) => {

@@ -31,6 +31,8 @@
   const page = $derived(result && 'rows' in result ? result : undefined);
   const diagnostic = $derived(result && 'diagnostic' in result ? result.diagnostic : undefined);
   const markLength = $derived((source?.text.codePointAt(source.anchor) ?? 0) > 0xffff ? 2 : 1);
+  const showSource = $derived(view !== 'tree');
+  const showStructure = $derived(view !== 'source');
 
   function goToChild(event: SubmitEvent) {
     event.preventDefault();
@@ -50,7 +52,7 @@
   });
 
   $effect(() => {
-    if (!loaded || view === 'source') return;
+    if (!loaded || !showStructure) return;
     const query = { id, scope, offset };
     let current = true;
     paging = true;
@@ -64,7 +66,7 @@
   });
 
   $effect(() => {
-    if (!loaded || view === 'tree') return;
+    if (!loaded || !showSource) return;
     const query = { id, position };
     let current = true;
     sourceError = '';
@@ -87,7 +89,7 @@
   {:else if !loaded}
     <div class="empty" role="status"><span class="busy">Indexing JSON…</span></div>
   {:else}
-    {#if view !== 'tree'}
+    {#if showSource}
       <section class="pane source-pane" aria-label="Read-only source">
         <div class="pane-head">
           <h2>Source</h2>
@@ -109,7 +111,7 @@
       </section>
     {/if}
 
-    {#if view !== 'source'}
+    {#if showStructure}
       <section class="pane structure-pane" aria-label="Read-only structure">
         <div class="pane-head">
           <h2>Structure</h2>
