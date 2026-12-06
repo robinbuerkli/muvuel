@@ -1,6 +1,6 @@
-# JSON Workbench
+# Muvuel
 
-A local desktop scratchpad for inspecting JSON payloads. This first slice uses Tauri, a portable Rust parser core, Svelte, CodeMirror, and SQLite. Payloads stay on the current device.
+A fast, local-first JSON workbench for inspecting and formatting large payloads, with keyboard navigation and session restore. Muvuel (*moo-VWEL*) blends *mudar* (“to change”) and *vuelta* (“a turn”). This first slice uses Tauri, a portable Rust parser core, Svelte, CodeMirror, and SQLite. Payloads stay on the current device.
 
 ## Run locally
 

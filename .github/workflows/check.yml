@@ -25,4 +25,4 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup update stable
       - run: rustup target add wasm32-unknown-unknown
-      - run: cargo check --locked -p json-workbench-core --target wasm32-unknown-unknown
+      - run: cargo check --locked -p muvuel-core --target wasm32-unknown-unknown

@@ -1894,29 +1894,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "json-workbench"
-version = "0.1.0"
-dependencies = [
- "json-workbench-core",
- "rusqlite",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tauri-plugin-single-instance",
- "tempfile",
-]
-
-[[package]]
-name = "json-workbench-core"
-version = "0.1.0"
-dependencies = [
- "jsonc-parser",
- "serde",
-]
-
-[[package]]
 name = "jsonc-parser"
 version = "0.34.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2124,6 +2101,29 @@ dependencies = [
  "serde",
  "thiserror 2.0.21",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "muvuel"
+version = "0.1.0"
+dependencies = [
+ "muvuel-core",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tauri-plugin-single-instance",
+ "tempfile",
+]
+
+[[package]]
+name = "muvuel-core"
+version = "0.1.0"
+dependencies = [
+ "jsonc-parser",
+ "serde",
 ]
 
 [[package]]

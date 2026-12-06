@@ -1,5 +1,5 @@
 use crate::FileReference;
-use json_workbench_core::MAX_BYTES;
+use muvuel_core::MAX_BYTES;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -190,8 +190,7 @@ mod tests {
 
     #[test]
     fn reopens_invalid_drafts_and_keeps_the_preceding_commit_on_failure() {
-        let directory =
-            std::env::temp_dir().join(format!("json-workbench-test-{}", std::process::id()));
+        let directory = std::env::temp_dir().join(format!("muvuel-test-{}", std::process::id()));
         let store = Store::new(directory.clone());
         let workspace = serde_json::from_value(serde_json::json!({
             "activeId": 7, "tabs": [{ "id": 7, "title": "Draft", "source": "{", "view": "split",

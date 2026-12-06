@@ -493,7 +493,7 @@
   ondrop={(event) => { event.preventDefault(); dragging = false; void importFile(event.dataTransfer?.files[0]); }} />
 
 <header class="topbar">
-  <div class="brand"><span class="mark" aria-hidden="true">&#123; &#125;</span><strong>JSON Workbench</strong></div>
+  <div class="brand"><span class="mark" aria-hidden="true">&#123; &#125;</span><strong>Muvuel</strong></div>
   <div class="actions">
     <button type="button" disabled={Boolean(openDisabled())} title={openDisabled()} onclick={openFile}><span class:busy={opening}>{opening ? 'Opening…' : 'Open file'}</span><span class="shortcut">{mod}O</span></button>
     <button type="button" disabled={Boolean(canAddTab())} title={canAddTab()} onclick={() => addTab()}>New tab<span class="shortcut">{mod}T</span></button>

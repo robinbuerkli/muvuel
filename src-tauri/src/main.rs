@@ -2,9 +2,7 @@
 
 mod session;
 
-use json_workbench_core::{
-    Diagnostic, MAX_BYTES, MAX_FILE_BYTES, Node, Page, PagedJson, SourcePage,
-};
+use muvuel_core::{Diagnostic, MAX_BYTES, MAX_FILE_BYTES, Node, Page, PagedJson, SourcePage};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -28,7 +26,7 @@ enum Inspection {
 
 #[tauri::command]
 async fn inspect(source: String) -> Result<Inspection, String> {
-    tauri::async_runtime::spawn_blocking(move || match json_workbench_core::inspect(&source) {
+    tauri::async_runtime::spawn_blocking(move || match muvuel_core::inspect(&source) {
         Ok(nodes) => Inspection::Tree { nodes },
         Err(diagnostic) => Inspection::Invalid { diagnostic },
     })
@@ -177,8 +175,8 @@ fn pick_file(app: &AppHandle) -> Result<Option<PathBuf>, String> {
 
 #[cfg(debug_assertions)]
 fn benchmark_fixture() -> Option<PathBuf> {
-    std::env::var_os("JSON_WORKBENCH_TEST_DATA_DIR")?;
-    std::env::var_os("JSON_WORKBENCH_BENCH_FILE").map(PathBuf::from)
+    std::env::var_os("MUVUEL_TEST_DATA_DIR")?;
+    std::env::var_os("MUVUEL_BENCH_FILE").map(PathBuf::from)
 }
 
 #[tauri::command]
@@ -283,7 +281,7 @@ fn close_large(id: u32, files: State<'_, LargeFiles>) {
 
 #[tauri::command]
 async fn format_draft(source: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || json_workbench_core::format_json(&source))
+    tauri::async_runtime::spawn_blocking(move || muvuel_core::format_json(&source))
         .await
         .map_err(|_| "Formatting was interrupted.".to_string())?
 }
@@ -388,7 +386,7 @@ fn main() {
         .setup(|app| {
             let mut directory = app.path().app_local_data_dir()?;
             if cfg!(debug_assertions)
-                && let Some(test_directory) = std::env::var_os("JSON_WORKBENCH_TEST_DATA_DIR")
+                && let Some(test_directory) = std::env::var_os("MUVUEL_TEST_DATA_DIR")
             {
                 directory = test_directory.into();
             }
@@ -417,5 +415,5 @@ fn main() {
             save_session
         ])
         .run(tauri::generate_context!())
-        .expect("could not start JSON Workbench");
+        .expect("could not start Muvuel");
 }
