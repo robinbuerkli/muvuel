@@ -4,6 +4,10 @@
 /ui/dist/
 /src-tauri/gen/
 
+# Local planning and design drafts
+/openspec/
+/work/
+
 # Local editor and OS files
 /.idea/
 /.vscode/
