@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(target_os = "macos")]
+mod about;
 mod analysis;
 mod coordinate_map;
 mod csv_import;
@@ -1052,29 +1054,7 @@ async fn save_session(
 fn main() {
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
-    let builder = builder.menu(|app| {
-        use tauri::menu::{AboutMetadata, Menu, MenuItemKind, PredefinedMenuItem};
-
-        let menu = Menu::default(app)?;
-        if let Some(MenuItemKind::Submenu(application_menu)) = menu.items()?.first() {
-            let about = PredefinedMenuItem::about(
-                app,
-                Some("About Muvuel"),
-                Some(AboutMetadata {
-                    name: Some(app.package_info().name.clone()),
-                    version: Some(app.package_info().version.to_string()),
-                    credits: Some(
-                        "Created by Robin Bürkli\nhttps://rbu.io/\nhttps://github.com/robinbuerkli/muvuel"
-                            .into(),
-                    ),
-                    ..Default::default()
-                }),
-            )?;
-            application_menu.insert(&about, 0)?;
-            application_menu.remove_at(1)?;
-        }
-        Ok(menu)
-    });
+    let builder = builder.menu(about::menu).on_menu_event(about::handle_event);
     #[cfg(debug_assertions)]
     let builder = builder.on_page_load(|webview, payload| {
         if payload.event() == PageLoadEvent::Finished && benchmark_fixture().is_some() {
