@@ -31,10 +31,64 @@
     total: number; offset: number; ambiguous: number; partial: boolean; columns: string[][]; fields: string[][];
     rows: { index: number; span: Span; cells: { text: string; kind: string; span?: Span }[] }[];
   };
-  let { id, source, ready, settings, save, reveal }: {
-    id: number; source?: string; ready: boolean; settings?: TableState;
+  let { id, source, ready, settings, save, reveal, areaHeight }: {
+    id: number; source?: string; ready: boolean; settings?: TableState; areaHeight: number;
     save: (table: TableState) => void; reveal: (start: number, end: number) => void;
   } = $props();
+
+  const heightKey = 'muvuel.recordsHeight';
+  const dividerHeight = 10;
+  let fraction = $state(readHeight());
+  let drag: { id: number; y: number; height: number } | undefined;
+  const available = $derived(Math.max(0, areaHeight - dividerHeight));
+  const minHeight = $derived(Math.min(140, Math.round(available * 0.35)));
+  const maxHeight = $derived(Math.max(Math.round(available * 0.65), available - 120));
+  const height = $derived(Math.min(maxHeight, Math.max(minHeight, Math.round(available * fraction))));
+
+  function readHeight() {
+    try {
+      const stored = Number(localStorage.getItem(heightKey));
+      if (stored > 0 && stored < 1) return stored;
+    } catch { /* The default applies when storage is unavailable. */ }
+    return 0.44;
+  }
+
+  function resize(next: number) {
+    if (available) fraction = Math.min(maxHeight, Math.max(minHeight, next)) / available;
+  }
+
+  function rememberHeight() {
+    try { localStorage.setItem(heightKey, String(fraction)); }
+    catch { /* The resized panel still applies in this tab. */ }
+  }
+
+  function startResize(event: PointerEvent & { currentTarget: HTMLDivElement }) {
+    if (drag || event.button !== 0) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    drag = { id: event.pointerId, y: event.clientY, height };
+  }
+
+  function moveResize(event: PointerEvent) {
+    if (drag?.id === event.pointerId) resize(drag.height + drag.y - event.clientY);
+  }
+
+  function endResize(event: PointerEvent) {
+    if (drag?.id !== event.pointerId) return;
+    drag = undefined;
+    rememberHeight();
+  }
+
+  function resizeWithKey(event: KeyboardEvent) {
+    switch (event.key) {
+      case 'ArrowUp': resize(height + 24); break;
+      case 'ArrowDown': resize(height - 24); break;
+      case 'Home': resize(minHeight); break;
+      case 'End': resize(maxHeight); break;
+      default: return;
+    }
+    event.preventDefault();
+    rememberHeight();
+  }
 
   let result = $state.raw<RecordPage>();
   let fields = $state.raw<string[][]>([]);
@@ -216,7 +270,13 @@
 
 {#if settings?.open}
   {@const { query } = settings}
-  <section class="records-panel" aria-label="Records table">
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (The separator is a focusable window splitter.) -->
+  <div class="records-divider" role="separator" tabindex="0" aria-label="Resize records table"
+    aria-orientation="horizontal" aria-controls="records-panel" aria-valuemin={minHeight} aria-valuemax={maxHeight} aria-valuenow={height}
+    title="Drag or use the arrow keys to resize" style:height={dividerHeight + 'px'}
+    onpointerdown={startResize} onpointermove={moveResize} onpointerup={endResize}
+    onpointercancel={endResize} onlostpointercapture={endResize} onkeydown={resizeWithKey}></div>
+  <section id="records-panel" class="records-panel" aria-label="Records table" style:height={height + 'px'}>
     <div class="analysis-toolbar records-head">
       <h2>Records</h2>
       <span role="status">

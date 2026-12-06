@@ -89,7 +89,7 @@
           lineNumbers(), highlightActiveLine(), drawSelection(), history(), json(),
           syntaxHighlighting(colors),
           keymap.of([...defaultKeymap, ...historyKeymap]),
-          EditorView.contentAttributes.of({ 'aria-label': 'JSON source', spellcheck: 'false' }),
+          EditorView.contentAttributes.of({ 'aria-label': 'JSON editor', spellcheck: 'false' }),
           EditorState.transactionFilter.of((transaction) =>
             transaction.docChanged && transaction.newDoc.length > maxBytes / 3 && !canEdit(transaction.newDoc.toString())
               ? [] : transaction),

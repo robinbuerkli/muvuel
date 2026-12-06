@@ -21,7 +21,7 @@
 
   const maxBytes = 1024 * 1024;
   const maxPasteBytes = 16 * maxBytes;
-  const panes = [{ view: 'source', label: 'Source' }, { view: 'tree', label: 'Structure' }] as const;
+  const panes = [{ view: 'source', label: 'JSON' }, { view: 'tree', label: 'Structure' }] as const;
   const appearances = ['system', 'light', 'dark'] as const;
   type Appearance = (typeof appearances)[number];
   const appearanceKey = 'muvuel.appearance';
@@ -64,6 +64,7 @@
   let largeView = $state<Large>();
   let find = $state<Find>();
   let records = $state<Records>();
+  let workbenchHeight = $state(0);
   let highlight = $state<{ id: number; start: number; end: number }>();
   let foundNode = $state.raw<{ id: number; target: FindTarget }>();
   const selectedMatch = $derived(foundNode?.id === activeId ? foundNode.target : undefined);
@@ -569,14 +570,15 @@
       shortcut: direction === 'undo' ? `${mod}Z` : mac ? '⌘⇧Z' : 'Ctrl+Y', disabled: () => editor?.hasHistory(direction) ? undefined : `No edits to ${direction}.`,
       run: () => { editor?.applyHistory(direction); void focusPane('source'); } })),
     ...panes.flatMap(({ view, label }) => [
-      { id: `focus-${view}`, label: `Focus ${label}`, aliases: view === 'tree' ? ['focus tree'] : ['focus editor'], disabled: whenReady, run: () => focusPane(view) },
-      { id: `toggle-${view}`, label: `Toggle ${label} Pane`, aliases: [`show ${label}`, `hide ${label}`],
+      { id: `focus-${view}`, label: `Focus ${label}`, aliases: view === 'tree' ? ['focus tree'] : ['focus editor', 'focus source'], disabled: whenReady, run: () => focusPane(view) },
+      { id: `toggle-${view}`, label: `Toggle ${label} Pane`, aliases: [`show ${label}`, `hide ${label}`,
+        ...(view === 'source' ? ['toggle source pane', 'show source', 'hide source'] : [])],
         disabled: () => whenReady() ?? (active.view === view ? `${label} is the only visible pane.` : undefined), run: () => togglePane(view) }
     ]),
     { id: 'both-panes', label: 'Show Both Panes', aliases: ['split'], disabled: () => whenReady() ?? (active.view === 'split' ? 'Both panes are already visible.' : undefined), run: () => changeView('split') },
     ...appearances.map((mode) => ({ id: `appearance-${mode}`, label: `${mode[0].toUpperCase()}${mode.slice(1)} Appearance`,
       aliases: [`${mode} theme`], disabled: () => appearance === mode ? 'Already selected.' : undefined, run: () => { appearance = mode; } })),
-    { id: 'show-source', label: 'Show Selected Value in Source', aliases: ['jump to source'], disabled: selectedRequired, run: showSelected },
+    { id: 'show-source', label: 'Show Selected Value in JSON', aliases: ['jump to source', 'show selected value in source'], disabled: selectedRequired, run: showSelected },
     { id: 'diagnostic', label: 'Show Diagnostic', aliases: ['parse error'], disabled: () => diagnostic ? undefined : 'No draft diagnostic.', run: showDiagnostic },
     { id: 'copy-value', label: 'Copy JSON Value', aliases: ['copy value'], disabled: selectedRequired, run: copyValue },
     { id: 'copy-pointer', label: 'Copy JSON Pointer', aliases: ['copy path'], disabled: () => selectedRequired() ?? (path === null ? 'Duplicate keys make this pointer ambiguous.' : undefined), run: copyPointer },
@@ -673,7 +675,7 @@
             {@const onlyPane = active.view === pane.view}
             <button class="icon-button" type="button" aria-label={`${pane.label} pane`} aria-pressed={onlyPane || active.view === 'split'}
               aria-disabled={onlyPane} disabled={!ready}
-              title={onlyPane ? `${pane.label} is the only visible pane` : `${active.view === 'split' ? 'Hide' : 'Show'} ${pane.label.toLowerCase()}`}
+              title={onlyPane ? `${pane.label} is the only visible pane` : `${active.view === 'split' ? 'Hide' : 'Show'} ${pane.label}`}
               onclick={() => togglePane(pane.view)}>
               <span class={`pane-icon ${pane.view}-icon`} aria-hidden="true"></span>
             </button>
@@ -699,6 +701,7 @@
         dismiss={() => void focusPane(active.view === 'tree' ? 'tree' : 'source')} />
     {/key}
 
+    <div class="workbench-area" bind:clientHeight={workbenchHeight}>
     {#if active.large}
       {#key active.id}
         <Large bind:this={largeView} id={active.id} bytes={active.large.bytes} view={active.view} scope={active.scope ?? 0} offset={active.page ?? 0}
@@ -711,8 +714,8 @@
       {/key}
     {:else}
     <main class="workbench" class:split={active.view === 'split'}>
-      <section class="pane source-pane" class:hidden={active.view === 'tree'} aria-label="Source" tabindex="-1">
-        <div class="pane-head"><h2>Source</h2><span>UTF-8</span></div>
+      <section class="pane source-pane" class:hidden={active.view === 'tree'} aria-label="JSON" tabindex="-1">
+        <div class="pane-head"><h2>JSON</h2><span>UTF-8</span></div>
         {#if ready}
           {#key active.id}
             <Source bind:this={editor} source={active.source} cursor={active.cursor} onEdit={edit} canEdit={bytesFit} {maxBytes}
@@ -734,10 +737,11 @@
                 <div><h2>Selected value</h2><span class={`type ${selected.kind}`}>{selected.kind}</span></div>
                 <code title={path ?? 'Duplicate keys make this pointer ambiguous'}>{path === null ? 'Ambiguous pointer' : path || '(root)'}</code>
                 <div class="inspector-actions">
-                  <button type="button" onclick={showSelected}>Show in source</button>
+                  <button type="button" onclick={showSelected}>Show in JSON</button>
                   {#if recordScope() !== undefined}
-                    <button type="button" onclick={() => openRecords()}>
-                      {selected.kind === 'array' ? 'Open records table' : 'Open containing records table'}
+                    {@const label = recordScope() === (active.selected ?? 0) ? 'Open records table' : 'Open containing records table'}
+                    <button type="button" class="icon-button" aria-label={label} title={label} onclick={() => openRecords()}>
+                      <span class="table-icon" aria-hidden="true"></span>
                     </button>
                   {/if}
                   <button type="button" disabled={path === null} onclick={copyPointer}>Copy pointer</button>
@@ -751,7 +755,7 @@
             <div class="empty guide">
               <span class="empty-braces" aria-hidden="true">&#123; &#125;</span>
               <p>No JSON to inspect</p>
-              <span>Paste into Source or open a JSON file.</span>
+              <span>Paste JSON or open a file.</span>
               <button type="button" disabled={Boolean(canAddTab())} onclick={openExample}>Try an example</button>
             </div>
           {:else if ready}
@@ -763,10 +767,11 @@
     {/if}
 
     {#key active.id}
-      <Records bind:this={records} id={active.id} source={active.large ? undefined : active.source}
+      <Records bind:this={records} id={active.id} source={active.large ? undefined : active.source} areaHeight={workbenchHeight}
         ready={ready && (!active.large || largeReady.has(active.id))} settings={active.table}
         save={(state) => { active.table = state; changed(); }} reveal={revealRange} />
     {/key}
+    </div>
 
     <footer class="status-bar">
       <span class="save-status" class:busy={!ready || opening || status === 'Saving…'}

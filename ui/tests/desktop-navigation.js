@@ -9,12 +9,12 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const find = (selector) => document.querySelector(selector);
 const open = () => find('button[aria-label="Open file"]');
 const tree = () => find('section[aria-label="Read-only structure"] .tree-scroll');
-const marker = () => find('section[aria-label="Read-only source"] mark');
-const source = () => find('section[aria-label="Read-only source"] pre');
+const marker = () => find('section[aria-label="Read-only JSON"] mark');
+const source = () => find('section[aria-label="Read-only JSON"] pre');
 const tabs = () => [...document.querySelectorAll('.document-tab')];
 const branch = () => find('nav[aria-label="Current branch"] code')?.textContent;
 const inBranch = (name) => branch() === name && tree()?.getAttribute('aria-busy') === 'false';
-const sourcePane = () => find('button[aria-label="Source pane"]');
+const sourcePane = () => find('button[aria-label="JSON pane"]');
 const paletteInput = () => find('dialog[open] input[role="combobox"]');
 const mac = /Mac/.test(navigator.platform);
 
@@ -129,7 +129,7 @@ async function benchmark() {
     results.push(await sample('Scroll within a source page', (index) => scroll(source(), index)));
     results.push(await sample('Change source page', (index) => {
       const previous = source();
-      const buttons = find('nav[aria-label="Source pages"]').querySelectorAll('button');
+      const buttons = find('nav[aria-label="JSON pages"]').querySelectorAll('button');
       return measure(() => buttons[index % 2 ? 0 : 1].click(),
         () => source() && source() !== previous, 'the requested source page');
     }));
@@ -194,8 +194,7 @@ async function benchmarkAnalysis() {
   const findStatus = () => statusOf('.find-bar');
   const recordStatus = () => statusOf('.records-head');
   const recordRows = () => [...document.querySelectorAll('.records-scroll tbody tr')];
-  const containingTable = () => [...document.querySelectorAll('.structure-pane button')]
-    .find((button) => button.textContent.trim() === 'Open containing records table');
+  const containingTable = () => find('.structure-pane button[aria-label="Open containing records table"]');
   let nextRow = 0;
   const jump = async (workload) => {
     const previous = marker();
@@ -319,6 +318,23 @@ async function benchmarkAnalysis() {
   await until(() => findStatus().includes('2 of 2') && selected() === 'snow', 'wrapped previous draft match');
   containingTable().click();
   await until(() => recordStatus().includes('1 row'), 'the containing table from the draft match');
+  const divider = find('[role="separator"][aria-label="Resize records table"]');
+  const tableHeight = () => find('.records-panel')?.getBoundingClientRect().height;
+  const originalHeight = tableHeight();
+  key(divider, 'ArrowUp');
+  await until(() => tableHeight() > originalHeight, 'keyboard-resized records table');
+  const enlargedHeight = tableHeight();
+  // Synthetic pointer events do not register an active pointer with the WebView.
+  divider.setPointerCapture = () => {};
+  divider.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 1, clientY: 100, button: 0 }));
+  divider.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 1, clientY: 124 }));
+  divider.dispatchEvent(new PointerEvent('lostpointercapture', { bubbles: true, pointerId: 1 }));
+  await until(() => tableHeight() < enlargedHeight, 'drag-resized records table');
+  const resizedHeight = tableHeight();
+  find('[aria-label="Close records table"]').click();
+  await until(() => !find('.records-panel'), 'closed records table');
+  containingTable().click();
+  await until(() => tableHeight() === resizedHeight, 'remembered records table height');
   return { fixture, webview: navigator.userAgent, results };
 }
 

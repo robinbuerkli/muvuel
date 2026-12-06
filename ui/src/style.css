@@ -73,6 +73,12 @@ button:not(:disabled, [aria-disabled='true']):hover { background: var(--hover); 
 button:disabled, [aria-disabled='true'] { cursor: default; }
 button:disabled { color: var(--muted); opacity: .65; }
 .icon-button { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border-color: transparent; }
+.table-icon {
+  width: 15px; height: 14px; border: 1px solid currentColor; border-radius: 2px;
+  background: linear-gradient(currentColor, currentColor) center / 1px 100% no-repeat,
+    linear-gradient(currentColor, currentColor) left 3px / 100% 1px no-repeat,
+    linear-gradient(currentColor, currentColor) left 7px / 100% 1px no-repeat;
+}
 
 .app-shell, .workbench { display: grid; }
 .app-shell { height: 100%; grid-template-columns: 216px minmax(0, 1fr); }
@@ -126,7 +132,14 @@ h2 { font-size: 12px; }
 .analysis-toolbar button[aria-pressed='true'] { color: var(--accent); background: var(--selection); }
 .find-bar input { flex: 1 1 145px; }
 .find-bar [role='status'] { flex: 0 1 auto; color: var(--subtle); white-space: pre-wrap; }
-.records-panel { display: flex; flex: 0 1 44%; flex-direction: column; min-height: 160px; min-width: 0; overflow: auto; border-top: 1px solid var(--edge); }
+.workbench-area { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.records-divider {
+  flex: none; display: grid; place-items: center; cursor: ns-resize; touch-action: none; user-select: none;
+  border-block: 1px solid var(--line); background: var(--panel); color: var(--muted);
+}
+.records-divider::after { content: ''; width: 28px; height: 2px; border-radius: 2px; background: currentColor; }
+.records-divider:is(:hover, :active, :focus-visible) { background: var(--selection); color: var(--accent); }
+.records-panel { display: flex; flex: none; flex-direction: column; min-height: 0; min-width: 0; overflow: auto; }
 .records-head h2 { margin: 0 5px 0 0; font-size: 12px; }
 .records-head [role='status'] { flex: 1 1 auto; color: var(--subtle); }
 .record-controls { display: flex; flex-wrap: wrap; border-bottom: 1px solid var(--line); }

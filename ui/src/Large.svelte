@@ -43,10 +43,10 @@
   const showSource = $derived(view !== 'tree');
   const showStructure = $derived(view !== 'source');
   const recordTarget = $derived(match?.records ?? (page?.scope.kind === 'array' ? scope : undefined));
-  const sourceUnavailable = () => showSource && source && sourcePosition === position && !sourceError ? undefined : 'Open Source and wait for its page.';
+  const sourceUnavailable = () => showSource && source && sourcePosition === position && !sourceError ? undefined : 'Open the JSON pane and wait for its page.';
   const branchUnavailable = () => showStructure && page && !paging && !treeError ? undefined : 'Open Structure and wait for its page.';
-  const previousSourceUnavailable = () => sourceUnavailable() ?? (source?.start === 0 ? 'Already at the first source page.' : undefined);
-  const nextSourceUnavailable = () => sourceUnavailable() ?? (source && source.end >= bytes ? 'Already at the last source page.' : undefined);
+  const previousSourceUnavailable = () => sourceUnavailable() ?? (source?.start === 0 ? 'Already at the first JSON page.' : undefined);
+  const nextSourceUnavailable = () => sourceUnavailable() ?? (source && source.end >= bytes ? 'Already at the last JSON page.' : undefined);
   const previousBranchUnavailable = () => branchUnavailable() ?? (page?.offset === 0 ? 'Already at the first structure page.' : undefined);
   const nextBranchUnavailable = () => branchUnavailable() ?? (page && page.offset + page.rows.length >= page.scope.children ? 'Already at the last structure page.' : undefined);
   const parentUnavailable = () => branchUnavailable() ?? (page?.parent == null ? 'This branch has no parent.' : undefined);
@@ -60,12 +60,12 @@
   function showDiagnostic() { if (diagnostic) jump(diagnostic.offset); }
 
   const commands: Command[] = [
-    { id: 'previous-source-page', label: 'Previous Source Page', disabled: previousSourceUnavailable, run: previousSource },
-    { id: 'next-source-page', label: 'Next Source Page', disabled: nextSourceUnavailable, run: nextSource },
+    { id: 'previous-source-page', label: 'Previous JSON Page', aliases: ['previous source page'], disabled: previousSourceUnavailable, run: previousSource },
+    { id: 'next-source-page', label: 'Next JSON Page', aliases: ['next source page'], disabled: nextSourceUnavailable, run: nextSource },
     { id: 'previous-structure-page', label: 'Previous Structure Page', disabled: previousBranchUnavailable, run: previousBranch },
     { id: 'next-structure-page', label: 'Next Structure Page', disabled: nextBranchUnavailable, run: nextBranch },
     { id: 'structure-parent', label: 'Go to Parent Branch', disabled: parentUnavailable, run: goToParent },
-    { id: 'source-branch', label: 'Show Current Branch in Source', aliases: ['jump to source'], disabled: branchUnavailable, run: showBranch },
+    { id: 'source-branch', label: 'Show Current Branch in JSON', aliases: ['jump to source', 'show current branch in source'], disabled: branchUnavailable, run: showBranch },
     { id: 'source-diagnostic', label: 'Show Read-Only Diagnostic', aliases: ['parse error'], disabled: () => diagnostic ? undefined : 'No read-only diagnostic.', run: showDiagnostic },
     { id: 'structure-row', label: 'Go to Row…', disabled: () => branchUnavailable() ?? (rowInput ? undefined : 'All rows are on this page.'), run: () => rowInput?.focus() },
   ];
@@ -137,9 +137,9 @@
     <div class="empty" role="status"><span class="busy">Indexing JSON…</span></div>
   {:else}
     {#if showSource}
-      <section class="pane source-pane" aria-label="Read-only source" tabindex="-1">
+      <section class="pane source-pane" aria-label="Read-only JSON" tabindex="-1">
         <div class="pane-head">
-          <h2>Source</h2>
+          <h2>JSON</h2>
           {#if source}<span>Bytes {(source.start + 1).toLocaleString()}–{source.end.toLocaleString()} of {bytes.toLocaleString()}</span>{/if}
         </div>
         {#if sourceError}
@@ -148,7 +148,7 @@
           {#key source}
             <pre class="large-source" tabindex="-1"><code>{source.text.slice(0, source.anchor)}<mark bind:this={marker}>{source.text.slice(source.anchor, markEnd)}</mark>{source.text.slice(markEnd)}</code></pre>
           {/key}
-          <nav class="page-nav" aria-label="Source pages">
+          <nav class="page-nav" aria-label="JSON pages">
             <button type="button" disabled={Boolean(previousSourceUnavailable())} onclick={previousSource}>Previous</button>
             <button type="button" disabled={Boolean(nextSourceUnavailable())} onclick={nextSource}>Next</button>
           </nav>
@@ -169,7 +169,7 @@
         {:else if diagnostic}
           <div class="empty" role="alert">
             <p>{diagnostic.message}</p>
-            <button type="button" onclick={showDiagnostic}>Show in source</button>
+            <button type="button" onclick={showDiagnostic}>Show in JSON</button>
           </div>
         {:else if page}
           <nav class="page-nav" aria-label="Current branch">
@@ -177,11 +177,13 @@
               <button type="button" disabled={Boolean(parentUnavailable())} onclick={goToParent}>Parent</button>
             {/if}
             <code class:matched={match?.node === page.scope.id} title={page.scope.label}>{page.scope.label}</code>
-            <button type="button" disabled={Boolean(branchUnavailable())} onclick={showBranch}>Show in source</button>
+            <button type="button" disabled={Boolean(branchUnavailable())} onclick={showBranch}>Show in JSON</button>
             {#if recordTarget !== undefined}
               {@const array = recordTarget}
-              <button type="button" disabled={Boolean(branchUnavailable())} onclick={() => records(array)}>
-                {array === scope ? 'Open records table' : 'Open containing records table'}
+              {@const label = array === scope || array === match?.node ? 'Open records table' : 'Open containing records table'}
+              <button type="button" class="icon-button" aria-label={label} title={label}
+                disabled={Boolean(branchUnavailable())} onclick={() => records(array)}>
+                <span class="table-icon" aria-hidden="true"></span>
               </button>
             {/if}
           </nav>
@@ -202,9 +204,12 @@
                     <span class={`node-value ${row.kind}`} title={row.preview}>{row.preview}</span>
                     {#if row.duplicate}<span class="duplicate">duplicate</span>{/if}
                     {#if row.kind === 'array'}
-                      <button type="button" aria-label={'Open records table for ' + row.label} onclick={() => records(row.id)}>Table</button>
+                      {@const label = 'Open records table for ' + (row.label || 'empty key')}
+                      <button type="button" class="icon-button" aria-label={label} title={label} onclick={() => records(row.id)}>
+                        <span class="table-icon" aria-hidden="true"></span>
+                      </button>
                     {/if}
-                    <button type="button" class="row-source" aria-label={`Show ${row.label || 'empty key'} in source`} onclick={() => jump(row.start)}>Source</button>
+                    <button type="button" class="row-source" aria-label={`Show ${row.label || 'empty key'} in JSON`} onclick={() => jump(row.start)}>JSON</button>
                   </div>
                 {/each}
               {/if}
