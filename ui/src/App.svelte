@@ -6,7 +6,7 @@
   import Source from './Source.svelte';
   import Tree from './Tree.svelte';
   import Large from './Large.svelte';
-  import type { ObjectFold } from './source-page';
+  import type { SourceFold } from './source-page';
   import Palette from './Palette.svelte';
   import Find, { type FindOptions, type FindTarget } from './Find.svelte';
   import Records, { parseField, type TableState } from './Records.svelte';
@@ -121,7 +121,7 @@
   const diskOnly = $derived(textOnly.has(activeId));
   const formattedPreviews = new SvelteSet<number>();
   const preparingPreviews = new SvelteSet<number>();
-  const sourceFolds = new Map<number, { editor: { from: number; to: number }[]; raw: ObjectFold[]; preview: ObjectFold[] }>();
+  const sourceFolds = new Map<number, { editor: { from: number; to: number }[]; raw: SourceFold[]; preview: SourceFold[] }>();
   function foldsFor(id: number) {
     let folds = sourceFolds.get(id);
     if (!folds) {

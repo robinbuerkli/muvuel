@@ -4,7 +4,7 @@
   import type { Command } from './commands';
   import type { FindTarget } from './Find.svelte';
 
-  import { sourcePieces, visibleFolds, type ObjectFold, type SourceGroup, type SourceObject, type SourcePage as Source, type SourcePiece } from './source-page';
+  import { sourcePieces, visibleFolds, type SourceFold, type SourceGroup, type SourceContainer, type SourcePage as Source, type SourcePiece } from './source-page';
 
   import { RowWindow } from './row-window.svelte';
 
@@ -23,7 +23,7 @@
     formatted: boolean;
     diskOnly: boolean;
     sourceJump: number;
-    storedFolds: { raw: ObjectFold[]; preview: ObjectFold[] };
+    storedFolds: { raw: SourceFold[]; preview: SourceFold[] };
     ready: (id: number) => Promise<void>;
     browse: (scope: number, offset: number) => void;
     jump: (start: number, end: number, node?: number) => void;
@@ -41,7 +41,7 @@
   let sourceRequest = $state(0);
   let foldAnchor: number | undefined;
   let seenJump = untrack(() => sourceJump);
-  let collapsed = $state.raw<ObjectFold[]>([]);
+  let collapsed = $state.raw<SourceFold[]>([]);
   const collapsedStarts = $derived(new Set(collapsed.map(([open]) => open)));
   let copyError = $state('');
   let sourceEpoch = 0;
@@ -149,13 +149,13 @@
   function showBranch() { if (!branchUnavailable() && page) showRow(page.scope); }
   function showDiagnostic() { if (diagnostic) jump(diagnostic.offset, diagnostic.offset); }
 
-  function toggleObject(object: SourceObject) {
+  function toggleFold(container: SourceContainer) {
     if (!sourceViewport || sourceFormatted !== formatted) return;
     const mode = formatted ? 'preview' : 'raw';
-    storedFolds[mode] = collapsedStarts.has(object.start)
-      ? collapsed.filter(([open]) => open !== object.start)
-      : [...collapsed, [object.start, object.close] as ObjectFold].sort(([left], [right]) => left - right);
-    foldAnchor = object.start;
+    storedFolds[mode] = collapsedStarts.has(container.start)
+      ? collapsed.filter(([open]) => open !== container.start)
+      : [...collapsed, [container.start, container.close] as SourceFold].sort(([left], [right]) => left - right);
+    foldAnchor = container.start;
     sourceRequest++;
   }
 
@@ -315,11 +315,11 @@
   });
 </script>
 
-{#snippet gutter(number: number | undefined, objects: SourceObject[])}
-  <span class="source-gutter" aria-hidden={objects.length ? undefined : 'true'}>{#if number !== undefined}<span class="source-line-number" aria-hidden="true" data-line={number}></span>{/if}{#each objects as object, index (object.start)}{@const folded = collapsedStarts.has(object.start)}<button type="button" class="source-fold-toggle" class:secondary-fold={index > 0} data-fold-button={object.start} aria-label={folded ? 'Expand object' : 'Collapse object'} aria-expanded={!folded} onclick={() => toggleObject(object)}></button>{/each}</span>
+{#snippet gutter(number: number | undefined, containers: SourceContainer[])}
+  <span class="source-gutter" aria-hidden={containers.length ? undefined : 'true'}>{#if number !== undefined}<span class="source-line-number" aria-hidden="true" data-line={number}></span>{/if}{#each containers as container, index (container.start)}{@const folded = collapsedStarts.has(container.start)}<button type="button" class="source-fold-toggle" class:secondary-fold={index > 0} data-fold-button={container.start} aria-label={folded ? 'Expand JSON block' : 'Collapse JSON block'} aria-expanded={!folded} onclick={() => toggleFold(container)}></button>{/each}</span>
 {/snippet}
 
-{#snippet codePieces(pieces: SourcePiece[])}{#each pieces as piece}{#if piece.type === 'gutter'}{@render gutter(piece.number, piece.objects)}{:else if piece.type === 'placeholder'}<span class="source-placeholder" data-source-fold={piece.open} aria-label="Folded object">…</span>{:else if piece.syntax}<span class={'json-' + piece.syntax}>{piece.text}</span>{:else}{piece.text}{/if}{/each}{/snippet}
+{#snippet codePieces(pieces: SourcePiece[])}{#each pieces as piece}{#if piece.type === 'gutter'}{@render gutter(piece.number, piece.containers)}{:else if piece.type === 'placeholder'}<span class="source-placeholder" data-source-fold={piece.open} aria-label="Folded JSON block">…</span>{:else if piece.syntax}<span class={'json-' + piece.syntax}>{piece.text}</span>{:else}{piece.text}{/if}{/each}{/snippet}
 
 {#snippet chunkText(chunk: Source, groups: SourceGroup[])}
   {#each groups as group}

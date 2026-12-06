@@ -4,13 +4,13 @@ import { sourcePieces, visibleFolds, type SourcePage } from '../src/source-page.
 
 function page(text: string, fields: Partial<SourcePage> = {}): SourcePage {
   return { text, start: 0, end: text.length, anchor: 0, highlight_end: null,
-    previous: null, next: null, tokens: [], line: 1, continues_line: false, objects: [], hidden: [], ...fields };
+    previous: null, next: null, tokens: [], line: 1, continues_line: false, containers: [], hidden: [], ...fields };
 }
 
 test('folded pages keep the closing brace and the next original line number', () => {
   const text = '{\r\n  "long": "';
   const first = page(text, {
-    next: 40, objects: [{ start: 0, close: 40, opening: 0 }],
+    next: 40, containers: [{ start: 0, close: 40, opening: 0 }],
     hidden: [{ from: 1, to: text.length, placeholder: 0 }],
   });
   const last = page('end"\r\n}\r\n', {

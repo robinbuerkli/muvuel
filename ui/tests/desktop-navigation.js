@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { emit } from '@tauri-apps/api/event';
 import { EditorView } from '@codemirror/view';
+import { foldedRanges } from '@codemirror/language';
 
 const privateMarker = 'muvuel-private-smoke';
 const trials = 20;
@@ -410,6 +411,24 @@ async function smoke(restoring) {
     }
     return;
   }
+  const files = new DataTransfer();
+  files.items.add(new File(['{\r\n  "same": {\r\n    "value": "inside-fold"\r\n  },\r\n  "same": {\r\n    "value": 2\r\n  },\r\n  "checkpoints": [\r\n    "Zurich", "Basel"\r\n  ],\r\n  "empty": [\r\n  ]\r\n}'], 'folds.json'));
+  window.dispatchEvent(new DragEvent('drop', { dataTransfer: files }));
+  await until(() => header() === 'folds.json' && find('.cm-lineNumbers .cm-gutterElement:last-child')?.textContent === '13'
+    && document.querySelectorAll('.editor-fold[aria-expanded="true"]').length === 4,
+    'editable CRLF line numbers');
+  const foldEditor = EditorView.findFromDOM(find('.cm-editor'));
+  foldEditor.coordsAtPos(foldEditor.state.doc.line(8).from);
+  foldEditor.dom.querySelectorAll('.editor-fold[aria-expanded="true"]')[3].click();
+  await until(() => {
+    const placeholder = foldEditor.contentDOM.querySelector('.cm-foldPlaceholder');
+    return placeholder?.closest('.cm-line').textContent.trim().endsWith(placeholder.textContent + '],');
+  }, 'editable array fold keeps its brackets');
+  foldEditor.coordsAtPos(foldEditor.state.doc.line(8).from);
+  foldEditor.dom.querySelectorAll('.editor-fold[aria-expanded="false"]').item(1).click();
+  await until(() => foldedRanges(foldEditor.state).size === 0 && foldEditor.contentDOM.textContent.includes('"Zurich"'),
+    'editable array expands to its original contents');
+
   open().click();
   await until(() => inBranch('root'), 'read-only document');
   key(document.activeElement, 'p', { shiftKey: true, metaKey: mac, ctrlKey: !mac });

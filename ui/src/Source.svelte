@@ -10,10 +10,12 @@
   type Fold = { from: number; to: number };
   const language = jsonLanguage.configure({
     props: [foldNodeProp.add({
-      Array: () => null,
-      Object: (node, state) => {
+      'Object Array': (node, state) => {
+        const array = node.name === 'Array';
+        const firstValue = node.firstChild?.nextSibling;
+        const hasContent = array ? firstValue && firstValue.name !== ']' && !firstValue.type.isError : node.getChild('Property');
         const range = foldInside(node);
-        return range && node.getChild('Property') && node.lastChild?.name === '}'
+        return range && hasContent && node.lastChild?.name === (array ? ']' : '}')
           && state.doc.lineAt(range.from).number < state.doc.lineAt(range.to).number ? range : null;
       },
     })],
@@ -53,7 +55,7 @@
     return ranges;
   }
 
-  function toggleObject(view: EditorView) {
+  function toggleFold(view: EditorView) {
     const { state } = view;
     const at = state.selection.main.head;
     const folded = foldsIn(state, Math.max(0, at - 1), Math.min(state.doc.length, at + 1))
@@ -136,13 +138,13 @@
             const button = document.createElement('button');
             button.type = 'button';
             button.className = 'editor-fold source-fold-toggle';
-            button.setAttribute('aria-label', open ? 'Collapse object' : 'Expand object');
+            button.setAttribute('aria-label', open ? 'Collapse JSON block' : 'Expand JSON block');
             button.setAttribute('aria-expanded', String(open));
             button.addEventListener('click', () => editor?.focus());
             return button;
           } }),
           syntaxHighlighting(colors),
-          keymap.of([{ key: 'Ctrl-Shift-[', mac: 'Cmd-Alt-[', run: toggleObject }, ...defaultKeymap, ...historyKeymap]),
+          keymap.of([{ key: 'Ctrl-Shift-[', mac: 'Cmd-Alt-[', run: toggleFold }, ...defaultKeymap, ...historyKeymap]),
           EditorView.contentAttributes.of({ 'aria-label': 'JSON editor', spellcheck: 'false' }),
           EditorState.transactionFilter.of((transaction) =>
             transaction.docChanged && transaction.newDoc.length > maxBytes / 3 && !canEdit(transaction.newDoc.toString())

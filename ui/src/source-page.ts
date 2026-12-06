@@ -1,5 +1,5 @@
-export type ObjectFold = [open: number, close: number];
-export type SourceObject = { start: number; close: number; opening: number };
+export type SourceFold = [open: number, close: number];
+export type SourceContainer = { start: number; close: number; opening: number };
 export type SourcePage = {
   text: string;
   start: number;
@@ -11,19 +11,19 @@ export type SourcePage = {
   tokens: [number, number, string][];
   line: number;
   continues_line: boolean;
-  objects: SourceObject[];
+  containers: SourceContainer[];
   hidden: { from: number; to: number; placeholder: number | null }[];
 };
 
 export type SourcePiece =
-  | { type: 'gutter'; number?: number; objects: SourceObject[] }
+  | { type: 'gutter'; number?: number; containers: SourceContainer[] }
   | { type: 'placeholder'; open: number }
   | { type: 'text'; text: string; syntax?: string; highlight: boolean; anchor: boolean };
 
 export type SourceGroup = { highlight: boolean; anchor: boolean; pieces: SourcePiece[] };
 
-export function visibleFolds(folds: ObjectFold[]) {
-  const visible: ObjectFold[] = [];
+export function visibleFolds(folds: SourceFold[]) {
+  const visible: SourceFold[] = [];
   for (const fold of folds) {
     if (fold[0] > (visible.at(-1)?.[1] ?? -1)) visible.push(fold);
   }
@@ -32,10 +32,10 @@ export function visibleFolds(folds: ObjectFold[]) {
 
 export function sourcePieces(page: SourcePage, first: boolean, selected: boolean) {
   const pieces: SourcePiece[] = [];
-  const { text, tokens, hidden, objects } = page;
+  const { text, tokens, hidden, containers } = page;
   let pos = 0;
   let line = page.line;
-  let objectIndex = 0;
+  let containerIndex = 0;
   let hiddenIndex = 0;
   let tokenIndex = 0;
   let newline = text.indexOf('\n');
@@ -48,14 +48,14 @@ export function sourcePieces(page: SourcePage, first: boolean, selected: boolean
   while (pos <= text.length) {
     const skip = hidden[hiddenIndex];
     if (prefix && (!skip || skip.from > pos)) {
-      const controls: SourceObject[] = [];
+      const controls: SourceContainer[] = [];
       let fold = hiddenIndex;
-      while (objectIndex < objects.length && (newline < 0 || objects[objectIndex].opening < newline)) {
-        const object = objects[objectIndex++];
-        while (hidden[fold] && hidden[fold].to <= object.opening) fold++;
-        if (object.opening >= pos && (!hidden[fold] || object.opening < hidden[fold].from)) controls.push(object);
+      while (containerIndex < containers.length && (newline < 0 || containers[containerIndex].opening < newline)) {
+        const container = containers[containerIndex++];
+        while (hidden[fold] && hidden[fold].to <= container.opening) fold++;
+        if (container.opening >= pos && (!hidden[fold] || container.opening < hidden[fold].from)) controls.push(container);
       }
-      if (showNumber || controls.length) pieces.push({ type: 'gutter', number: showNumber ? line : undefined, objects: controls });
+      if (showNumber || controls.length) pieces.push({ type: 'gutter', number: showNumber ? line : undefined, containers: controls });
       prefix = false;
     }
     if (skip?.from === pos) {

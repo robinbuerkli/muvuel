@@ -100,12 +100,12 @@ pub struct SourcePage {
     next: Option<usize>,
     line: usize,
     continues_line: bool,
-    objects: Vec<SourceObject>,
+    containers: Vec<SourceContainer>,
     hidden: Vec<HiddenSource>,
 }
 
 #[derive(Serialize)]
-struct SourceObject {
+struct SourceContainer {
     start: usize,
     close: usize,
     opening: usize,
@@ -148,7 +148,7 @@ impl SourcePage {
             tokens: Vec::new(),
             line: line.0,
             continues_line: line.1,
-            objects: Vec::new(),
+            containers: Vec::new(),
             hidden: Vec::new(),
         }
     }
@@ -299,8 +299,8 @@ impl PagedJson {
             output.push('\n');
         }
         self.add_source_folds(&mut page, folds, true);
-        for object in &mut page.objects {
-            object.opening = starts[object.opening];
+        for container in &mut page.containers {
+            container.opening = starts[container.opening];
         }
         for hidden in &mut page.hidden {
             hidden.from = ends[hidden.from];
@@ -395,7 +395,7 @@ impl PagedJson {
             if start >= page.end {
                 break;
             }
-            if !matches!(entry.kind, Kind::Object) || entry.children.1 == 0 {
+            if !matches!(entry.kind, Kind::Object | Kind::Array) || entry.children.1 == 0 {
                 continue;
             }
             let close = entry.end as usize - 1;
@@ -415,7 +415,7 @@ impl PagedJson {
             }
             display += self.source[byte..start].encode_utf16().count();
             byte = start;
-            page.objects.push(SourceObject {
+            page.containers.push(SourceContainer {
                 start,
                 close,
                 opening: display,
@@ -424,11 +424,7 @@ impl PagedJson {
         byte = page.start;
         display = 0;
         for &(open, close) in folds {
-            if open > close
-                || close >= self.source.len()
-                || self.source.as_bytes()[open] != b'{'
-                || self.source.as_bytes()[close] != b'}'
-            {
+            if !self.has_fold_delimiters(open, close) {
                 continue;
             }
             if close < page.start || open >= page.end {
@@ -471,12 +467,18 @@ impl PagedJson {
             || self.source.as_bytes()[start.max(end_block * PAGE_BYTES)..end].contains(&b'\n')
     }
 
+    fn has_fold_delimiters(&self, open: usize, close: usize) -> bool {
+        let bytes = self.source.as_bytes();
+        open < close
+            && matches!(
+                (bytes.get(open), bytes.get(close)),
+                (Some(b'{'), Some(b'}')) | (Some(b'['), Some(b']'))
+            )
+    }
+
     pub fn copy_fold(&self, open: usize, close: usize, formatted: bool) -> Result<String, String> {
-        if open >= close
-            || self.source.as_bytes().get(open) != Some(&b'{')
-            || self.source.as_bytes().get(close) != Some(&b'}')
-        {
-            return Err("The folded object is unavailable.".into());
+        if !self.has_fold_delimiters(open, close) {
+            return Err("The folded JSON block is unavailable.".into());
         }
         if !formatted {
             return Ok(self.source[open + 1..close].into());
@@ -729,7 +731,7 @@ impl<'a> Parser<'a> {
                     break;
                 }
                 if separator != Some(Token::Comma) {
-                    return Err(self.error("Expected a comma or the end of the JSON object."));
+                    return Err(self.error("Expected a comma or the end of the JSON container."));
                 }
                 token = self.next()?;
             }
@@ -903,7 +905,7 @@ mod tests {
         let fold = [(open, close)];
         let first = doc.source_with_folds(0, None, &fold);
         assert_eq!(first.line, 1);
-        assert_eq!(first.objects[0].opening, open);
+        assert_eq!(first.containers[1].opening, open);
         assert_eq!(first.hidden[0].placeholder, Some(open));
         assert_eq!(first.hidden[0].from, open + 1);
         assert_eq!(first.next, Some(close));
@@ -911,7 +913,7 @@ mod tests {
         assert_eq!(last.previous, Some(open));
         assert_eq!(last.line, 3);
         assert!(last.continues_line);
-        assert!(last.objects.is_empty());
+        assert!(last.containers.is_empty());
         let text: Vec<_> = last.text.encode_utf16().collect();
         assert_eq!(text[last.hidden[0].to], b'}' as u16);
         assert_eq!(doc.copy_fold(open, close, false).unwrap(), interior);
@@ -923,7 +925,7 @@ mod tests {
             .unwrap();
         assert_eq!(last.line, 3);
         assert_eq!(last.previous, Some(open));
-        assert_eq!(last.objects.len(), 1);
+        assert_eq!(last.containers.len(), 1);
         let text: Vec<_> = last.text.encode_utf16().collect();
         assert_eq!(text[last.hidden[0].to], b'}' as u16);
         let mut formatted = Vec::new();
@@ -933,5 +935,45 @@ mod tests {
             doc.copy_fold(open, close, true).unwrap(),
             formatted[formatted.find('{').unwrap() + 1..formatted.find('}').unwrap()]
         );
+    }
+
+    #[test]
+    fn source_folds_hide_and_copy_non_empty_multiline_arrays() {
+        let interior = format!(
+            "\n  \"{}\",\n  [2],\n  [\n  ]\n",
+            "x".repeat(3 * PAGE_BYTES)
+        );
+        let source = format!("{{\"checkpoints\":[{interior}]}}");
+        let open = source.find('[').unwrap();
+        let close = source.rfind(']').unwrap();
+        let nested = source.find("[2]").unwrap();
+        let doc = PagedJson::new(source);
+        let folds = [(open, close)];
+
+        let raw = doc.source_with_folds(0, None, &folds);
+        assert_eq!(raw.containers[1].start, open);
+        assert_eq!(raw.hidden[0].placeholder, Some(open));
+        assert_eq!(raw.next, Some(close));
+        assert_eq!(doc.copy_fold(open, close, false).unwrap(), interior);
+        let raw_end = doc.source_with_folds(close, None, &folds);
+        assert!(raw_end.containers.is_empty());
+        assert_eq!(raw_end.previous, Some(open));
+        assert_eq!(raw_end.text.as_bytes()[raw_end.hidden[0].to], b']');
+        let raw_tail = doc.source_with_folds(nested, None, &[]);
+        assert!(raw_tail.containers.is_empty());
+
+        doc.prepare_format().unwrap();
+        let preview = doc.formatted_source_with_folds(0, None, &folds).unwrap();
+        assert_eq!(preview.containers[1].start, open);
+        assert_eq!(preview.hidden[0].placeholder, Some(open));
+        assert_eq!(preview.next, Some(close));
+        let mut formatted = Vec::new();
+        doc.write_formatted(&mut formatted).unwrap();
+        let formatted = String::from_utf8(formatted).unwrap();
+        assert_eq!(
+            doc.copy_fold(open, close, true).unwrap(),
+            formatted[formatted.find('[').unwrap() + 1..formatted.rfind(']').unwrap()]
+        );
+        assert!(doc.copy_fold(open, close + 1, false).is_err());
     }
 }
