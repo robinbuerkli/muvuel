@@ -7,11 +7,12 @@
   import { onDestroy, tick, untrack } from 'svelte';
   import { analyze } from './analysis';
 
-  type Result = { matches: [number, number][]; targets: (FindTarget | null)[]; partial: boolean; raw: boolean };
-  let { id, source, ready, saved, save, reveal, dismiss }: {
+  type Result = { matches: [number, number][]; targets: (FindTarget | null)[]; partial: boolean; raw: boolean; continuation: number | null };
+  let { id, source, ready, diskOnly, saved, save, reveal, dismiss }: {
     id: number;
     source?: string;
     ready: boolean;
+    diskOnly: boolean;
     saved?: FindOptions;
     save: (options: FindOptions) => void;
     reveal: (range: [number, number], target?: FindTarget | null) => void;
@@ -79,15 +80,15 @@
     dismiss();
   }
 
-  async function search() {
+  async function search(from?: number) {
     if (!visible || !term || !ready) return;
     invalidate();
-    const options = { term, scope, caseSensitive, regex } satisfies FindOptions;
+    const options = { term, scope: diskOnly ? 'source' : scope, caseSensitive, regex: !diskOnly && regex } satisfies FindOptions;
     save(options);
     searched = true;
     pending = true;
     const submittedSource = source;
-    const job = analyze<Result>('find_in_document', { id, source: submittedSource, options });
+    const job = analyze<Result>('find_in_document', { id, source: submittedSource, options, from });
     running = job;
     try {
       const result = await job.promise;
@@ -144,14 +145,14 @@
     onsubmit={(event) => { event.preventDefault(); void search(); }}>
     <input bind:this={input} bind:value={term} oninput={invalidate} type="text" aria-label="Find text"
       placeholder="Find in document" autocomplete="off" spellcheck="false" maxlength="512" />
-    <select value={scope} onchange={(event) => { scope = event.currentTarget.value as FindOptions['scope']; invalidate(); }}
+    {#if !diskOnly}<select value={scope} onchange={(event) => { scope = event.currentTarget.value as FindOptions['scope']; invalidate(); }}
       aria-label="Search scope">
       <option value="both">Keys and values</option><option value="keys">Keys</option><option value="values">Values</option><option value="source">Raw source</option>
-    </select>
+    </select>{/if}
     <button type="button" aria-label="Match case" title="Match case" aria-pressed={caseSensitive}
       onclick={() => { caseSensitive = !caseSensitive; invalidate(); }}>Aa</button>
-    <button type="button" aria-label="Regular expression" title="Regular expression" aria-pressed={regex}
-      onclick={() => { regex = !regex; invalidate(); }}>.*</button>
+    {#if !diskOnly}<button type="button" aria-label="Regular expression" title="Regular expression" aria-pressed={regex}
+      onclick={() => { regex = !regex; invalidate(); }}>.*</button>{/if}
     {#if pending}
       <button type="button" onclick={cancel}>Cancel</button>
     {:else}
@@ -159,6 +160,9 @@
     {/if}
     <button type="button" aria-label="Previous match" title="Previous match (Shift+Enter)" disabled={Boolean(matchUnavailable())} onclick={() => move(-1)}>↑</button>
     <button type="button" aria-label="Next match" title="Next match (Enter)" disabled={Boolean(matchUnavailable())} onclick={() => move(1)}>↓</button>
+    {#if matches?.continuation != null}
+      <button type="button" onclick={() => void search(matches?.continuation ?? undefined)}>Find more</button>
+    {/if}
     <button type="button" aria-label="Close Find" title="Close Find (Escape)" onclick={close}>×</button>
     <span role="status">
       {#if message}{message}

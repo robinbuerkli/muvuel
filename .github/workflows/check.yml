@@ -21,6 +21,7 @@ jobs:
       - run: rustup component add rustfmt clippy
       - run: npm ci
       - run: npm run verify
+      - run: npm run test:desktop
   portable-core:
     runs-on: ubuntu-latest
     steps:

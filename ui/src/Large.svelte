@@ -11,7 +11,7 @@
   type Diagnostic = { message: string; offset: number };
   type Source = { text: string; start: number; end: number; anchor: number; highlight_end: number | null; previous: number | null; next: number | null; tokens: [number, number, string][] };
 
-  let { id, bytes, view, scope, offset, position, end, match, formatted, ready, browse, jump, records, resume, remember }: {
+  let { id, bytes, view, scope, offset, position, end, match, formatted, diskOnly, ready, browse, jump, records, resume, remember }: {
     id: number;
     bytes: number;
     view: 'source' | 'split' | 'tree';
@@ -21,6 +21,7 @@
     end?: number;
     match?: FindTarget;
     formatted: boolean;
+    diskOnly: boolean;
     ready: (id: number) => Promise<void>;
     browse: (scope: number, offset: number) => void;
     jump: (start: number, end: number, node?: number) => void;
@@ -181,6 +182,12 @@
     }
   }
 
+  function goToByte(event: SubmitEvent) {
+    event.preventDefault();
+    const byte = Number(new FormData(event.currentTarget as HTMLFormElement).get('byte'));
+    if (Number.isSafeInteger(byte) && byte >= 1 && byte <= bytes) jump(byte - 1, byte - 1);
+  }
+
   function refreshRows() {
     if (!page || !structure) return;
     const branch = page.scope.id;
@@ -294,6 +301,11 @@
             {#if end !== undefined && end > sourceEnd && sourcePosition === position}Selection continues · {/if}
             Bytes {((chunks[0]?.start ?? source.start) + 1).toLocaleString()}–{sourceEnd.toLocaleString()} of {bytes.toLocaleString()}
           </span>{/if}
+          {#if diskOnly}
+            <form class="page-step" aria-label="JSON byte navigation" onsubmit={goToByte}>
+              <input type="number" name="byte" min="1" max={bytes} placeholder="Go to byte" aria-label="Byte number" required />
+            </form>
+          {/if}
         </div>
         {#if sourceError}
           <div class="empty" role="alert">{sourceError}</div>

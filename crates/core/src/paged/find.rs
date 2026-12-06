@@ -3,6 +3,7 @@ use crate::{MAX_BYTES, offset_to_utf16};
 use memchr::{memchr, memmem::Finder};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
+use std::io::Read;
 
 const MATCH_LIMIT: usize = 4096;
 const CHUNK: usize = 256 * 1024;
@@ -32,6 +33,7 @@ pub struct FindResult {
     targets: Vec<Option<FindTarget>>,
     partial: bool,
     raw: bool,
+    continuation: Option<usize>,
 }
 
 #[derive(Serialize)]
@@ -91,11 +93,20 @@ pub fn find_draft(
     options: &FindOptions,
     cancelled: impl Fn() -> bool,
 ) -> Result<FindResult, String> {
+    find_draft_from(source, options, 0, cancelled)
+}
+
+pub fn find_draft_from(
+    source: String,
+    options: &FindOptions,
+    from: usize,
+    cancelled: impl Fn() -> bool,
+) -> Result<FindResult, String> {
     if source.len() > MAX_BYTES {
         return Err("This draft exceeds the editable size limit.".into());
     }
     let document = PagedJson::new(source);
-    let mut result = document.find(options, cancelled)?;
+    let mut result = document.find_from(options, from, cancelled)?;
     // Matches are disjoint and ordered, so convert them in a single pass.
     let mut last = 0;
     let mut utf16 = 0;
@@ -115,6 +126,15 @@ impl PagedJson {
         options: &FindOptions,
         cancelled: impl Fn() -> bool,
     ) -> Result<FindResult, String> {
+        self.find_from(options, 0, cancelled)
+    }
+
+    pub fn find_from(
+        &self,
+        options: &FindOptions,
+        from: usize,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<FindResult, String> {
         let matcher = Matcher::new(options)?;
         let index = self.index.as_ref().ok();
         let mut scan = Scan {
@@ -123,12 +143,21 @@ impl PagedJson {
             result: FindResult::default(),
             regex_bytes: REGEX_BYTES,
             cancelled,
+            from,
         };
         scan.result.raw = index.is_none() || matches!(options.scope, Scope::Source);
         if scan.result.raw {
-            scan.token(&self.source, 0, false, None);
+            let start = if options.regex {
+                0
+            } else {
+                self.source.ceil_char_boundary(from.min(self.source.len()))
+            };
+            scan.token(&self.source[start..], start, false, None);
         } else if let Some(index) = index {
             for (id, entry) in index.entries.iter().enumerate() {
+                if (entry.end as usize) < from {
+                    continue;
+                }
                 let node = Some(id as u32);
                 let (start, end) = (entry.key.0 as usize, entry.key.1 as usize);
                 if end != 0
@@ -152,6 +181,80 @@ impl PagedJson {
         }
         Ok(scan.result)
     }
+}
+
+pub fn find_text(
+    mut reader: impl Read,
+    options: &FindOptions,
+    from: usize,
+    cancelled: impl Fn() -> bool,
+) -> Result<FindResult, String> {
+    let matcher = Matcher::new(options)?;
+    let overlap = match &matcher {
+        Matcher::Literal(_, overlap) | Matcher::Folded(_, overlap) => *overlap,
+        Matcher::Pattern(_) => return Err("Files opened as text support literal Find.".into()),
+    };
+    let mut result = FindResult {
+        raw: true,
+        ..FindResult::default()
+    };
+    let mut bytes = vec![0; CHUNK + overlap + 4];
+    let mut size = 0;
+    let mut base = from;
+    loop {
+        if cancelled() {
+            result.partial = true;
+            break;
+        }
+        while size < bytes.len() {
+            let read = reader
+                .read(&mut bytes[size..])
+                .map_err(|_| "Could not read the file during Find.")?;
+            if read == 0 {
+                break;
+            }
+            size += read;
+        }
+        if size == 0 {
+            break;
+        }
+        let full = size == bytes.len();
+        let text = match std::str::from_utf8(&bytes[..size]) {
+            Ok(text) => text,
+            Err(error) if full && error.error_len().is_none() => {
+                std::str::from_utf8(&bytes[..error.valid_up_to()]).expect("valid UTF-8 prefix")
+            }
+            Err(_) => return Err("This file contains invalid UTF-8.".into()),
+        };
+        let limit = if full {
+            text.floor_char_boundary(CHUNK)
+        } else {
+            text.len()
+        };
+        let consumed = matcher.literal_hits(text, limit, |start, end| {
+            if cancelled() {
+                result.partial = true;
+                return false;
+            }
+            if result.matches.len() == MATCH_LIMIT {
+                result.continuation = Some(base + start);
+                result.partial = true;
+                return false;
+            }
+            result.matches.push([base + start, base + end]);
+            true
+        });
+        let Some(consumed) = consumed else {
+            break;
+        };
+        if !full {
+            break;
+        }
+        bytes.copy_within(consumed..size, 0);
+        size -= consumed;
+        base += consumed;
+    }
+    Ok(result)
 }
 
 enum Matcher<'a> {
@@ -187,6 +290,31 @@ impl<'a> Matcher<'a> {
             Self::Folded(pattern, 4 * term.chars().count())
         })
     }
+
+    fn literal_hits(
+        &self,
+        text: &str,
+        limit: usize,
+        mut add: impl FnMut(usize, usize) -> bool,
+    ) -> Option<usize> {
+        let mut consumed = limit;
+        let mut save = |start, end| {
+            consumed = consumed.max(end);
+            add(start, end)
+        };
+        let complete = match self {
+            Self::Literal(finder, len) => finder
+                .find_iter(text.as_bytes())
+                .take_while(|&start| start < limit)
+                .all(|start| save(start, start + len)),
+            Self::Folded(regex, _) => regex
+                .find_iter(text)
+                .take_while(|hit| hit.start() < limit)
+                .all(|hit| save(hit.start(), hit.end())),
+            Self::Pattern(_) => unreachable!(),
+        };
+        complete.then_some(consumed)
+    }
 }
 
 struct Scan<'a, F> {
@@ -195,6 +323,7 @@ struct Scan<'a, F> {
     result: FindResult,
     regex_bytes: usize,
     cancelled: F,
+    from: usize,
 }
 
 impl<F: Fn() -> bool> Scan<'_, F> {
@@ -224,13 +353,23 @@ impl<F: Fn() -> bool> Scan<'_, F> {
 
         let result = &mut self.result;
         let mut add = |start, end| {
-            if result.matches.len() == MATCH_LIMIT || (self.cancelled)() {
+            if (self.cancelled)() {
                 result.partial = true;
                 return false;
             }
             let [start, end] = escaped.as_mut().map_or([start, end], |offsets| {
                 [offsets.advance(start), offsets.advance(end)]
             });
+            if base + start < self.from {
+                return true;
+            }
+            if result.matches.len() == MATCH_LIMIT {
+                result.partial = true;
+                if !matches!(self.matcher, Matcher::Pattern(_)) {
+                    result.continuation = Some(base + start);
+                }
+                return false;
+            }
             result.matches.push([base + start, base + end]);
             result.targets.push(self.index.and_then(|index| match node {
                 Some(id) => Some(index.target(id)),
@@ -273,27 +412,15 @@ impl<F: Fn() -> bool> Scan<'_, F> {
             }
             let limit = text.ceil_char_boundary((cursor + CHUNK).min(text.len()));
             let end = text.ceil_char_boundary((limit + overlap).min(text.len()));
-            let window = &text[cursor..end];
-            let mut consumed = limit;
-            let mut save = |start, end| {
-                consumed = consumed.max(cursor + end);
-                add(cursor + start, cursor + end)
-            };
-            let completed = match &self.matcher {
-                Matcher::Literal(finder, len) => finder
-                    .find_iter(window.as_bytes())
-                    .take_while(|&start| cursor + start < limit)
-                    .all(|start| save(start, start + len)),
-                Matcher::Folded(regex, _) => regex
-                    .find_iter(window)
-                    .take_while(|hit| cursor + hit.start() < limit)
-                    .all(|hit| save(hit.start(), hit.end())),
-                Matcher::Pattern(_) => unreachable!(),
-            };
-            if !completed {
+            let next =
+                self.matcher
+                    .literal_hits(&text[cursor..end], limit - cursor, |start, end| {
+                        add(cursor + start, cursor + end)
+                    });
+            let Some(next) = next else {
                 return false;
-            }
-            cursor = consumed;
+            };
+            cursor += next;
         }
         true
     }
@@ -356,6 +483,36 @@ mod tests {
             case_sensitive: true,
             regex: false,
         }
+    }
+
+    #[test]
+    fn streams_find_across_utf8_windows_and_resumes() {
+        let query = options("🚀needle");
+        let text = format!(
+            "{}🚀needle {}🚀needle",
+            " ".repeat(CHUNK - 1),
+            "🚀needle ".repeat(MATCH_LIMIT)
+        );
+        let batch = find_text(text.as_bytes(), &query, 0, || false).unwrap();
+        assert_eq!(batch.matches[0][0], CHUNK - 1);
+        assert_eq!(batch.matches.len(), MATCH_LIMIT);
+        let next = batch.continuation.unwrap();
+        let rest = find_text(&text.as_bytes()[next..], &query, next, || false).unwrap();
+        assert_eq!(rest.matches[0][0], next);
+        assert_eq!(rest.matches.len(), 2);
+        assert!(!rest.partial);
+        assert!(
+            find_text(text.as_bytes(), &query, 0, || true)
+                .unwrap()
+                .partial
+        );
+
+        let source = format!(r#"["{}"]"#, "x ".repeat(MATCH_LIMIT + 1));
+        let document = PagedJson::new(source);
+        let batch = document.find(&options("x"), || false).unwrap();
+        let next = batch.continuation.unwrap();
+        let rest = document.find_from(&options("x"), next, || false).unwrap();
+        assert_eq!(rest.matches, [[next, next + 1]]);
     }
 
     #[test]

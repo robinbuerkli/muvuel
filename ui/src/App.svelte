@@ -17,7 +17,7 @@
   type Tab = { id: number; title: string; source: string; view: View; expanded: number[]; selected: number | null; cursor: number; large?: LargeFile | null; scope?: number; page?: number; scrollRow?: number; scrollByte?: number; find?: FindOptions; table?: TableState };
   type Workspace = { activeId: number; tabs: Tab[] };
   type Inspection = { nodes: Node[] } | { diagnostic: { message: string; offset: number } };
-  type OpenedFile = { title: string; source: string; large: LargeFile | null };
+  type OpenedFile = { title: string; source: string; large: LargeFile | null; disk_only?: boolean };
 
   const maxBytes = 1024 * 1024;
   const maxPasteBytes = 16 * maxBytes;
@@ -113,6 +113,8 @@
   const inspections = new SvelteMap<number, { source: string; result: Inspection }>();
   const largeLoads = new Map<number, Promise<void>>();
   const largeReady = new SvelteSet<number>();
+  const textOnly = new SvelteSet<number>();
+  const diskOnly = $derived(textOnly.has(activeId));
   const formattedPreviews = new SvelteSet<number>();
   const preparingPreviews = new SvelteSet<number>();
   const inspected = $derived(inspections.get(active.id));
@@ -226,6 +228,11 @@
         closeFailed = true;
       }
     });
+    const unlistenDrop = window.onDragDropEvent(({ payload }) => {
+      if (payload.type === 'enter') dragging = Boolean(payload.paths.length);
+      if (payload.type === 'leave' || payload.type === 'drop') dragging = false;
+      if (payload.type === 'drop' && payload.paths[0]) void openFile(payload.paths[0]);
+    });
     void invoke<Workspace | null>('load_session').then((workspace) => {
       if (workspace?.tabs.length) {
         tabs = workspace.tabs;
@@ -245,6 +252,7 @@
     return () => {
       clearTimeout(saveTimer);
       void unlisten.then((cleanup) => cleanup()).catch(() => {});
+      void unlistenDrop.then((cleanup) => cleanup()).catch(() => {});
     };
   });
 
@@ -269,8 +277,12 @@
   function loadLarge(id: number) {
     const existing = largeLoads.get(id);
     if (existing) return existing;
-    const load = invoke<void>('restore_large', { id }).then(() => {
-      if (tabs.some((tab) => tab.id === id)) largeReady.add(id);
+    const load = invoke<boolean>('restore_large', { id }).then((disk) => {
+      if (tabs.some((tab) => tab.id === id)) {
+        if (disk) textOnly.add(id);
+        else textOnly.delete(id);
+        largeReady.add(id);
+      }
     }).finally(() => {
       largeLoads.delete(id);
       if (!tabs.some((tab) => tab.id === id)) void invoke('close_large', { id }).catch(() => {});
@@ -293,6 +305,7 @@
     if (foundNode?.id === id) foundNode = undefined;
     if (tab.large) {
       largeReady.delete(id);
+      textOnly.delete(id);
       formattedPreviews.delete(id);
       preparingPreviews.delete(id);
       void invoke('close_large', { id }).catch(() => {});
@@ -337,9 +350,10 @@
         error = 'Close a tab before opening another. This preview supports up to 12 tabs.';
         return;
       }
-      insertTab({
-        ...file, id, view: file.large ? 'tree' : 'split', expanded: [0], selected: null, cursor: 0
-      }, activeId === requestedFrom);
+      const { title, source, large, disk_only } = file;
+      if (disk_only) textOnly.add(id);
+      insertTab({ title, source, large, id, view: large ? 'tree' : 'split', expanded: [0], selected: null, cursor: 0 },
+        activeId === requestedFrom);
     } catch (reason) {
       error = String(reason);
     } finally {
@@ -347,8 +361,8 @@
     }
   }
 
-  function openFile() {
-    return openDocument((id) => invoke('open_file', { id }));
+  function openFile(path?: string) {
+    return openDocument((id) => invoke('open_file', { id, path }));
   }
 
   function pasteLarge(event: ClipboardEvent) {
@@ -404,7 +418,7 @@
   }
 
   function changeView(view: View) {
-    if (active.view === view) return;
+    if (active.view === view || (diskOnly && view !== 'source')) return;
     active.view = view;
     changed();
   }
@@ -543,6 +557,7 @@
 
   async function focusPane(pane: 'source' | 'tree') {
     const id = activeId;
+    if (diskOnly && pane === 'tree') return;
     if (active.view !== 'split' && active.view !== pane) changeView('split');
     await tick();
     if (id !== activeId || palette.isOpen()) return;
@@ -561,17 +576,19 @@
   const formatDisabled = (large: boolean) => whenReady() ?? (
     Boolean(active.large) !== large ? (large ? 'Choose a read-only file.' : 'An editable draft is required.')
     : exporting || formatting !== null ? 'Another export or format is running.'
+    : diskOnly ? 'Formatted copies require Structure.'
     : large ? (largeReady.has(active.id) ? undefined : 'Wait for the file to open.')
     : hasDraftText ? undefined : 'Enter a JSON value first.');
   const exportDisabled = () => whenReady() ?? (exporting || formatting !== null ? 'Another export or format is running.'
     : active.large || !active.source ? 'An editable draft with content is required.' : undefined);
   const previewDisabled = () => whenReady() ?? (!active.large ? 'Choose a read-only file.'
+    : diskOnly ? 'Formatted preview requires Structure.'
     : !largeReady.has(activeId) ? 'Wait for the file to open.'
     : preparingPreviews.has(activeId) ? 'Preparing the formatted preview.' : undefined);
   const openExample = () => addTab('Example.json', example);
 
   const commands: Command[] = [
-    { id: 'open', label: 'Open File…', shortcut: `${mod}O`, disabled: openDisabled, run: openFile },
+    { id: 'open', label: 'Open File…', shortcut: `${mod}O`, disabled: openDisabled, run: () => openFile() },
     { id: 'new-tab', label: 'New Tab', aliases: ['scratch'], shortcut: `${mod}T`, disabled: canAddTab, run: () => addTab() },
     { id: 'switch-tab', label: 'Switch Tab…', aliases: ['open tabs', 'go to tab'], disabled: () => whenReady() ?? (tabs.length < 2 ? 'Open another tab first.' : undefined),
       pick: () => tabs.map((tab, index) => ({ id: `tab-${tab.id}`,
@@ -603,12 +620,12 @@
       shortcut: direction === 'undo' ? `${mod}Z` : mac ? '⌘⇧Z' : 'Ctrl+Y', disabled: () => editor?.hasHistory(direction) ? undefined : `No edits to ${direction}.`,
       run: () => { editor?.applyHistory(direction); void focusPane('source'); } })),
     ...panes.flatMap(({ view, label }) => [
-      { id: `focus-${view}`, label: `Focus ${label}`, aliases: view === 'tree' ? ['focus tree'] : ['focus editor', 'focus source'], disabled: whenReady, run: () => focusPane(view) },
+      { id: `focus-${view}`, label: `Focus ${label}`, aliases: view === 'tree' ? ['focus tree'] : ['focus editor', 'focus source'], disabled: () => whenReady() ?? (diskOnly && view === 'tree' ? 'Only JSON text is available.' : undefined), run: () => focusPane(view) },
       { id: `toggle-${view}`, label: `Toggle ${label} Pane`, aliases: [`show ${label}`, `hide ${label}`,
         ...(view === 'source' ? ['toggle source pane', 'show source', 'hide source'] : [])],
-        disabled: () => whenReady() ?? (active.view === view ? `${label} is the only visible pane.` : undefined), run: () => togglePane(view) }
+        disabled: () => whenReady() ?? (diskOnly ? 'Only JSON text is available.' : active.view === view ? `${label} is the only visible pane.` : undefined), run: () => togglePane(view) }
     ]),
-    { id: 'both-panes', label: 'Show Both Panes', aliases: ['split'], disabled: () => whenReady() ?? (active.view === 'split' ? 'Both panes are already visible.' : undefined), run: () => changeView('split') },
+    { id: 'both-panes', label: 'Show Both Panes', aliases: ['split'], disabled: () => whenReady() ?? (diskOnly ? 'Only JSON text is available.' : active.view === 'split' ? 'Both panes are already visible.' : undefined), run: () => changeView('split') },
     ...appearances.map((mode) => ({ id: `appearance-${mode}`, label: `${mode[0].toUpperCase()}${mode.slice(1)} Appearance`,
       aliases: [`${mode} theme`], disabled: () => appearance === mode ? 'Already selected.' : undefined, run: () => { appearance = mode; } })),
     { id: 'show-source', label: 'Show Selected Value in JSON', aliases: ['jump to source', 'show selected value in source'], disabled: selectedRequired, run: showSelected },
@@ -652,7 +669,7 @@
   <aside class="sidebar" aria-label="Workspace">
     <div class="brand"><span class="mark" aria-hidden="true">&#123;&#125;</span><strong>Muvuel</strong></div>
     <div class="workspace-actions">
-      <button class="open-file" type="button" aria-label="Open file" disabled={Boolean(openDisabled())} title={openDisabled() ?? `Open file (${mod}O)`} onclick={openFile}>
+      <button class="open-file" type="button" aria-label="Open file" disabled={Boolean(openDisabled())} title={openDisabled() ?? `Open file (${mod}O)`} onclick={() => openFile()}>
         {#if !opening}<span class="folder-icon" aria-hidden="true"></span>{/if}
         <span class:busy={opening}>{opening ? 'Opening…' : 'Open file'}</span><kbd>{mod}O</kbd>
       </button>
@@ -688,12 +705,12 @@
     <header class="document-bar">
       <div class="document-title">
         <span class="file-symbol" aria-hidden="true">&#123;&#125;</span><h1 title={active.title}>{active.title}</h1>
-        {#if active.large}<span class="read-only">Read-only</span>{/if}
+        {#if active.large}<span class="read-only" title={diskOnly ? 'This file exceeds the available index budget. JSON text and literal Find are available.' : undefined}>{diskOnly ? 'Text only' : 'Read-only'}</span>{/if}
       </div>
       <div class="document-tools">
         <button type="button" aria-label="Find in document" title={'Find in document (' + mod + 'F)'} disabled={!ready}
           onclick={() => find?.open()}><span class="search-icon" aria-hidden="true"></span></button>
-        {#if active.large}
+        {#if active.large && !diskOnly}
           <button type="button" aria-label="Formatted preview" aria-pressed={formattedPreviews.has(activeId)}
             title={formattedPreviews.has(activeId) ? 'Show original JSON' : 'Preview formatted JSON in memory'}
             disabled={Boolean(previewDisabled())} onclick={toggleFormattedPreview}>
@@ -702,13 +719,13 @@
           <button type="button" disabled={Boolean(formatDisabled(true))} onclick={formatDocument}>
             <span class:busy={formatting === active.id}>{formatting === active.id ? 'Saving formatted copy…' : 'Save formatted copy'}</span>
           </button>
-        {:else}
+        {:else if !active.large}
           <button type="button" disabled={Boolean(formatDisabled(false))} onclick={formatDocument}>
             <span class:busy={formatting === active.id}>{formatting === active.id ? 'Formatting…' : 'Format JSON'}</span>
           </button>
           <button type="button" disabled={Boolean(exportDisabled())} onclick={exportDraft}>Export JSON</button>
         {/if}
-        <div class="pane-toggles" role="group" aria-label="Visible panes">
+        {#if !diskOnly}<div class="pane-toggles" role="group" aria-label="Visible panes">
           {#each panes as pane}
             {@const onlyPane = active.view === pane.view}
             <button class="icon-button" type="button" aria-label={`${pane.label} pane`} aria-pressed={onlyPane || active.view === 'split'}
@@ -718,7 +735,7 @@
               <span class={`pane-icon ${pane.view}-icon`} aria-hidden="true"></span>
             </button>
           {/each}
-        </div>
+        </div>{/if}
       </div>
     </header>
 
@@ -733,16 +750,16 @@
     {/if}
 
     {#key active.id}
-      <Find bind:this={find} id={active.id} source={active.large ? undefined : active.source} saved={active.find}
+      <Find bind:this={find} id={active.id} source={active.large ? undefined : active.source} saved={active.find} {diskOnly}
         ready={ready && (!active.large || largeReady.has(active.id))}
         save={(options) => { active.find = options; changed(); }} reveal={revealFind}
-        dismiss={() => void focusPane(active.view === 'tree' ? 'tree' : 'source')} />
+        dismiss={() => void focusPane(!diskOnly && active.view === 'tree' ? 'tree' : 'source')} />
     {/key}
 
     <div class="workbench-area" bind:clientHeight={workbenchHeight}>
     {#if active.large}
       {#key active.id}
-        <Large bind:this={largeView} id={active.id} bytes={active.large.bytes} view={active.view} scope={active.scope ?? 0} offset={active.page ?? 0}
+        <Large bind:this={largeView} id={active.id} bytes={active.large.bytes} view={diskOnly ? 'source' : active.view} {diskOnly} scope={active.scope ?? 0} offset={active.page ?? 0}
           position={active.cursor} end={highlight?.id === active.id && highlight.start === active.cursor ? highlight.end : undefined} ready={loadLarge}
           match={selectedMatch} formatted={formattedPreviews.has(activeId)}
           browse={(scope, offset) => { foundNode = undefined; active.scope = scope; active.page = offset; active.scrollRow = undefined; changed(); }}
@@ -806,7 +823,7 @@
 
     {#key active.id}
       <Records bind:this={records} id={active.id} source={active.large ? undefined : active.source} areaHeight={workbenchHeight}
-        ready={ready && (!active.large || largeReady.has(active.id))} settings={active.table}
+        ready={ready && (!active.large || largeReady.has(active.id))} settings={diskOnly ? undefined : active.table}
         save={(state) => { active.table = state; changed(); }} reveal={revealRange} />
     {/key}
     </div>

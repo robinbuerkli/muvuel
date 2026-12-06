@@ -25,7 +25,8 @@ function key(target, key, modifiers = {}) {
 async function until(predicate, description) {
   const deadline = performance.now() + 15_000;
   while (performance.now() < deadline) {
-    await frame();
+    if (mode.has('smoke') || mode.has('restore')) await delay(16);
+    else await frame();
     if (predicate()) return;
   }
   throw new Error(`Timed out waiting for ${description}`);
@@ -392,10 +393,80 @@ async function benchmarkAnalysis() {
   return { fixture, webview: navigator.userAgent, results };
 }
 
-try {
-  const report = new URL(import.meta.url).searchParams.has('analysis') ? await benchmarkAnalysis() : await benchmark();
-  console.table(report.results);
-  await emit('navigation-benchmark', report);
-} catch (error) {
-  await emit('navigation-benchmark', { error: String(error), stack: error instanceof Error ? error.stack : undefined });
+async function smoke(restoring) {
+  await until(() => open() && !open().disabled, 'the workbench');
+  const count = () => find('.records-head [role="status"]')?.textContent ?? '';
+  const header = () => find('.document-title h1')?.textContent;
+  if (restoring) {
+    await until(() => header() === 'records.json' && marker() && count().includes('419'), 'restored document, JSON pane, and Records table');
+    const workspace = await invoke('load_session');
+    const tab = workspace.tabs.find((tab) => tab.id === workspace.activeId);
+    if (tab.cursor === 0 || tab.table.query.sort.field[0] !== 'n' || tab.table.query.filters[0].operand !== '200') {
+      throw new Error('The saved selection, sort, or filter was lost.');
+    }
+    return;
+  }
+  open().click();
+  await until(() => inBranch('root'), 'read-only document');
+  key(document.activeElement, 'p', { shiftKey: true, metaKey: mac, ctrlKey: !mac });
+  await until(() => document.activeElement === paletteInput(), 'focused command palette');
+  setField(paletteInput(), 'focus structure');
+  await until(() => find('#command-focus-tree[aria-selected="true"]'), 'matching command');
+  key(paletteInput(), 'Enter');
+  await until(() => document.activeElement === tree(), 'command focused Structure');
+  key(document.activeElement, 'f', { metaKey: mac, ctrlKey: !mac });
+  await until(() => document.activeElement === find('.find-bar input'), 'focused Find');
+  const search = find('.find-bar');
+  setField(search.querySelector('input'), 'muvuel-smoke-rare');
+  search.requestSubmit();
+  await until(() => marker()?.textContent === 'muvuel-smoke-rare' && inBranch('419'), 'exact Find span and selected record');
+  const preview = find('[aria-label="Formatted preview"]');
+  const original = marker();
+  preview.click();
+  await until(() => preview.getAttribute('aria-pressed') === 'true' && marker() !== original && marker()?.textContent === 'muvuel-smoke-rare', 'formatted Find span');
+  const formatted = marker();
+  preview.click();
+  await until(() => preview.getAttribute('aria-pressed') === 'false' && marker() !== formatted && marker()?.textContent === 'muvuel-smoke-rare', 'original Find span');
+  find('button[aria-label="Open containing records table"]').click();
+  await until(() => count().includes('420'), 'Records table opened from Find');
+  const seek = find('form[aria-label="Record navigation"]');
+  setField(seek.querySelector('input'), '401');
+  seek.requestSubmit();
+  await until(() => find('button[aria-label="Show record 400"]'), 'distant record sought through a virtual window');
+  if (find('.records-scroll').querySelectorAll('tbody tr[aria-rowindex]').length >= 50) {
+    throw new Error('The virtual Records window mounted too many rows.');
+  }
+  const divider = find('[role="separator"][aria-label="Resize records table"]');
+  const tableHeight = () => find('.records-panel').getBoundingClientRect().height;
+  const height = tableHeight();
+  key(divider, 'ArrowUp');
+  await until(() => tableHeight() > height, 'keyboard resize of Records');
+  const filter = find('form[aria-label="Filter records"]');
+  setField(filter.querySelector('[aria-label="Filter field"]'), '/status');
+  setField(filter.querySelector('[aria-label="Filter operand"]'), '200');
+  filter.requestSubmit();
+  await until(() => find('button[title="Remove this filter"]'), 'applied typed filter');
+  await until(() => count().includes('419'), 'filtered Records table');
+  find('button[title="Sort by /n"]').click();
+  await until(() => find('th[aria-sort="ascending"]')?.textContent.includes('/n'), 'sorted Records table');
+  find('button[aria-label="Show record 1"]').click();
+  await until(() => marker()?.textContent.includes('"n":1'), 'record reveal in JSON');
+}
+
+const mode = new URL(import.meta.url).searchParams;
+if (mode.has('smoke') || mode.has('restore')) {
+  try {
+    await smoke(mode.has('restore'));
+    await emit('desktop-smoke', true);
+  } catch (error) {
+    await emit('desktop-smoke', { error: String(error), stack: error instanceof Error ? error.stack : undefined });
+  }
+} else {
+  try {
+    const report = mode.has('analysis') ? await benchmarkAnalysis() : await benchmark();
+    console.table(report.results);
+    await emit('navigation-benchmark', report);
+  } catch (error) {
+    await emit('navigation-benchmark', { error: String(error), stack: error instanceof Error ? error.stack : undefined });
+  }
 }

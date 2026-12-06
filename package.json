@@ -10,6 +10,7 @@
     "check": "svelte-check --fail-on-warnings --tsconfig ./ui/tsconfig.json",
     "desktop": "tauri",
     "test": "node --experimental-strip-types --disable-warning=ExperimentalWarning --test ui/tests/*.test.ts",
+    "test:desktop": "node ui/tests/run-desktop-smoke.mjs",
     "bench:navigation": "sh ui/tests/run-navigation-benchmark.sh",
     "verify": "npm run check && npm test && npm run build && cargo fmt --all --check && cargo clippy --workspace --all-targets --features tauri/custom-protocol --locked -- -D warnings && cargo test --workspace --features tauri/custom-protocol --locked"
   },

@@ -8,8 +8,8 @@ mod formatter;
 mod paged;
 pub use formatter::format_json;
 pub use paged::{
-    FindOptions, FindResult, MAX_FILE_BYTES, Page, PagedJson, RecordPage, RecordResult, SourcePage,
-    TableQuery, find_draft,
+    FindOptions, FindResult, PAGE_BYTES, Page, PagedJson, RecordPage, RecordResult, SourcePage,
+    TableQuery, find_draft, find_draft_from, find_text,
 };
 
 pub const MAX_BYTES: usize = 1024 * 1024;
@@ -90,7 +90,6 @@ fn validate_whitespace(source: &str, editor: bool) -> Result<Vec<(usize, usize)>
     let mut escaped = false;
     let mut removed = 0;
     let mut offsets = Vec::new();
-    let mut delimiters = 0;
     // The JSONC scanner accepts whitespace and raw string controls outside strict JSON.
     for (position, ch) in source.char_indices() {
         if (quoted && ch < ' ')
@@ -100,16 +99,6 @@ fn validate_whitespace(source: &str, editor: bool) -> Result<Vec<(usize, usize)>
                 message: "Illegal whitespace or unescaped control character.".into(),
                 offset: position - removed,
             });
-        }
-        if !editor && !quoted && matches!(ch, '[' | '{' | ',' | ':') {
-            delimiters += 1;
-            // shortcut: bound the temporary AST until the index can be built directly from tokens.
-            if delimiters > 2_000_000 {
-                return Err(Diagnostic {
-                    message: "This file exceeds the read-only structure limit. Source is still available.".into(),
-                    offset: position,
-                });
-            }
         }
         if escaped {
             escaped = false;

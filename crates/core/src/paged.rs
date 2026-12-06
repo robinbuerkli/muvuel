@@ -1,18 +1,17 @@
 use super::formatter::Layout;
-use super::{Diagnostic, Ranged, Value, strict_ast, validate_whitespace};
-use jsonc_parser::{Scanner, tokens::Token};
+use super::{Diagnostic, validate_whitespace};
+use jsonc_parser::{Scanner, ScannerOptions, tokens::Token};
 use serde::Serialize;
-use std::{collections::HashSet, mem::size_of, sync::OnceLock};
+use std::{collections::HashMap, mem::size_of, sync::OnceLock};
 
 mod decimal;
 mod find;
 mod records;
-pub use find::{FindOptions, FindResult, find_draft};
+pub use find::{FindOptions, FindResult, find_draft, find_draft_from, find_text};
 pub use records::{RecordPage, RecordResult, TableQuery};
 
-pub const MAX_FILE_BYTES: usize = 100 * 1024 * 1024;
 const PAGE_ROWS: usize = 200;
-const PAGE_BYTES: usize = 8 * 1024;
+pub const PAGE_BYTES: usize = 8 * 1024;
 
 pub struct PagedJson {
     source: String,
@@ -94,9 +93,46 @@ pub struct SourcePage {
     next: Option<usize>,
 }
 
+impl SourcePage {
+    pub fn unindexed(
+        text: &str,
+        start: usize,
+        position: usize,
+        highlight_end: Option<usize>,
+        previous: Option<usize>,
+        next: Option<usize>,
+    ) -> Self {
+        let local = text.floor_char_boundary(position.saturating_sub(start).min(text.len()));
+        Self {
+            text: text.into(),
+            start,
+            end: start + text.len(),
+            anchor: text[..local].encode_utf16().count(),
+            highlight_end: highlight_end.map(|last| {
+                let last =
+                    text.ceil_char_boundary(last.saturating_sub(start).clamp(local, text.len()));
+                text[..last].encode_utf16().count()
+            }),
+            previous,
+            next,
+            tokens: Vec::new(),
+        }
+    }
+}
+
 impl PagedJson {
     pub fn new(source: String) -> Self {
-        let index = Index::build(&source);
+        Self::with_node_limit(source, 2_000_000)
+    }
+
+    pub fn with_budget(source: String, bytes: usize) -> Self {
+        // Leave space for vector growth, key lookup and temporarily decoded strings.
+        let nodes = bytes.saturating_sub(source.capacity().saturating_mul(2)) / 128;
+        Self::with_node_limit(source, nodes)
+    }
+
+    fn with_node_limit(source: String, nodes: usize) -> Self {
+        let index = Index::build(&source, nodes);
         Self {
             source,
             index,
@@ -234,24 +270,18 @@ impl PagedJson {
         let end = self
             .source
             .ceil_char_boundary((offset + PAGE_BYTES).min(len));
-        let position = self.source.floor_char_boundary(position).max(start);
-        SourcePage {
-            text: self.source[start..end].into(),
+        let mut page = SourcePage::unindexed(
+            &self.source[start..end],
             start,
-            end,
-            previous: offset.checked_sub(PAGE_BYTES),
-            next: (end < len).then_some(end),
-            anchor: self.source[start..position].encode_utf16().count(),
-            highlight_end: highlight_end.map(|last| {
-                let last = self.source.ceil_char_boundary(last.clamp(position, end));
-                self.source[start..last].encode_utf16().count()
-            }),
-            tokens: self
-                .index
-                .as_ref()
-                .map(|index| index.source_tokens(&self.source, start, end))
-                .unwrap_or_default(),
+            position,
+            highlight_end,
+            offset.checked_sub(PAGE_BYTES),
+            (end < len).then_some(end),
+        );
+        if let Ok(index) = &self.index {
+            page.tokens = index.source_tokens(&self.source, start, end);
         }
+        page
     }
 }
 
@@ -294,77 +324,43 @@ impl Index {
         tokens
     }
 
-    fn build(source: &str) -> Result<Self, Diagnostic> {
+    fn build(source: &str, max_nodes: usize) -> Result<Self, Diagnostic> {
         validate_whitespace(source, false)?;
-        let parsed = strict_ast(source, false)?;
-        let root = parsed.value.as_ref().ok_or_else(|| Diagnostic {
-            message: "This file contains no JSON value.".into(),
-            offset: 0,
-        })?;
-        let mut index = Self::default();
-        index.add(root, u32::MAX, 0, (0, 0), false);
-        Ok(index)
-    }
-
-    fn add(
-        &mut self,
-        value: &Value<'_>,
-        parent: u32,
-        position: usize,
-        key: (u32, u32),
-        duplicate: bool,
-    ) -> u32 {
-        let range = value.range();
-        let (kind, count) = match value {
-            Value::Object(object) => (Kind::Object, object.properties.len()),
-            Value::Array(array) => (Kind::Array, array.elements.len()),
-            Value::StringLit(_) => (Kind::String, 0),
-            Value::NumberLit(_) => (Kind::Number, 0),
-            Value::BooleanLit(_) => (Kind::Boolean, 0),
-            Value::NullKeyword(_) => (Kind::Null, 0),
+        let scanner = Scanner::new(
+            source,
+            &ScannerOptions {
+                allow_single_quoted_strings: false,
+                allow_hexadecimal_numbers: false,
+                allow_unary_plus_numbers: false,
+                allow_bare_decimal_point_numbers: false,
+                allow_non_finite_numbers: false,
+                allow_extended_string_escapes: false,
+            },
+        );
+        let mut parser = Parser {
+            scanner,
+            max_nodes,
+            index: Self::default(),
         };
-        let id = self.entries.len() as u32;
-        let first = self.children.len();
-        self.entries.push(Entry {
-            start: range.start as u32,
-            end: range.end as u32,
-            key,
-            parent,
-            position: position as u32,
-            kind,
-            children: (first as u32, count as u32),
-            duplicate,
-            records: matches!(value, Value::Array(array) if array.elements.iter().all(|item| matches!(item, Value::Object(_)))),
-        });
-        self.children.resize(first + count, 0);
-        match value {
-            Value::Object(object) => {
-                let mut seen = HashSet::new();
-                let repeated: HashSet<_> = object
-                    .properties
-                    .iter()
-                    .map(|property| property.name.as_str())
-                    .filter(|key| !seen.insert(*key))
-                    .collect();
-                for (position, property) in object.properties.iter().enumerate() {
-                    let key = property.name.range();
-                    self.children[first + position] = self.add(
-                        &property.value,
-                        id,
-                        position,
-                        (key.start as u32, key.end as u32),
-                        repeated.contains(property.name.as_str()),
-                    );
-                }
-            }
-            Value::Array(array) => {
-                for (position, value) in array.elements.iter().enumerate() {
-                    self.children[first + position] = self.add(value, id, position, (0, 0), false);
-                }
-            }
-            _ => {}
+        let token = parser
+            .next()?
+            .ok_or_else(|| parser.error("This file contains no JSON value."))?;
+        parser.value(token, u32::MAX, 0, (0, 0), 0)?;
+        if parser.next()?.is_some() {
+            return Err(parser.error("Expected the end of the JSON document."));
         }
-        id
+        let mut index = parser.index;
+        let mut first = 0;
+        for entry in &mut index.entries {
+            entry.children.0 = first;
+            first += entry.children.1;
+        }
+        index.children.resize(first as usize, 0);
+        for (id, entry) in index.entries.iter().enumerate().skip(1) {
+            let parent = index.entries[entry.parent as usize];
+            index.children[(parent.children.0 + entry.position) as usize] = id as u32;
+        }
+        Ok(index)
     }
 
     fn row(&self, id: u32, source: &str) -> Row {
@@ -403,6 +399,129 @@ impl Index {
     }
 }
 
+struct Parser<'a> {
+    scanner: Scanner<'a>,
+    max_nodes: usize,
+    index: Index,
+}
+
+impl<'a> Parser<'a> {
+    fn error(&self, message: &str) -> Diagnostic {
+        Diagnostic {
+            message: message.into(),
+            offset: self.scanner.token_start(),
+        }
+    }
+
+    fn next(&mut self) -> Result<Option<Token<'a>>, Diagnostic> {
+        self.scanner.scan().map_err(|error| Diagnostic {
+            offset: error.range().start,
+            message: error.to_string(),
+        })
+    }
+
+    fn span(&self) -> (u32, u32) {
+        (
+            self.scanner.token_start() as u32,
+            self.scanner.token_end() as u32,
+        )
+    }
+
+    fn value(
+        &mut self,
+        token: Token<'a>,
+        parent: u32,
+        position: u32,
+        key: (u32, u32),
+        depth: usize,
+    ) -> Result<u32, Diagnostic> {
+        if self.index.entries.len() == self.max_nodes {
+            return Err(self.error(
+                "Structure exceeds the available index budget. JSON text is still available.",
+            ));
+        }
+        if depth > 512 {
+            return Err(self.error("Maximum JSON nesting depth exceeded."));
+        }
+        let kind = match token {
+            Token::OpenBrace => Kind::Object,
+            Token::OpenBracket => Kind::Array,
+            Token::String(_) => Kind::String,
+            Token::Number(_) => Kind::Number,
+            Token::Boolean(_) => Kind::Boolean,
+            Token::Null => Kind::Null,
+            _ => return Err(self.error("Expected a JSON value.")),
+        };
+        let (start, end) = self.span();
+        let id = self.index.entries.len() as u32;
+        self.index.entries.push(Entry {
+            start,
+            end,
+            key,
+            parent,
+            position,
+            children: (0, 0),
+            kind,
+            duplicate: false,
+            records: false,
+        });
+        let object = matches!(kind, Kind::Object);
+        if !object && !matches!(kind, Kind::Array) {
+            return Ok(id);
+        }
+        let close = if object {
+            Token::CloseBrace
+        } else {
+            Token::CloseBracket
+        };
+        let mut token = self.next()?;
+        let mut count = 0;
+        let mut records = !object;
+        let mut seen = HashMap::new();
+        if token.as_ref() != Some(&close) {
+            loop {
+                let (name, key) = if object {
+                    let Some(Token::String(name)) = token else {
+                        return Err(self.error("Expected a quoted JSON object key."));
+                    };
+                    let key = self.span();
+                    if self.next()? != Some(Token::Colon) {
+                        return Err(self.error("Expected a colon after the object key."));
+                    }
+                    token = self.next()?;
+                    (Some(name), key)
+                } else {
+                    (None, (0, 0))
+                };
+                let value = token.ok_or_else(|| self.error("Expected a JSON value."))?;
+                records &= matches!(value, Token::OpenBrace);
+                let child = self.value(value, id, count, key, depth + 1)?;
+                if let Some(name) = name
+                    && let Some(previous) = seen.insert(name, child)
+                {
+                    self.index.entries[previous as usize].duplicate = true;
+                    self.index.entries[child as usize].duplicate = true;
+                }
+                count += 1;
+                let separator = self.next()?;
+                if separator.as_ref() == Some(&close) {
+                    break;
+                }
+                if separator != Some(Token::Comma) {
+                    return Err(self.error("Expected a comma or the end of the JSON container."));
+                }
+                token = self.next()?;
+            }
+        }
+        let (_, end) = self.span();
+        let entry = &mut self.index.entries[id as usize];
+        entry.end = end;
+        entry.children.1 = count;
+        entry.records = records;
+        Ok(id)
+    }
+}
+
 fn preview(text: &str) -> String {
     match text.char_indices().nth(160) {
         Some((end, _)) => format!("{}…", &text[..end]),
@@ -420,6 +539,45 @@ fn decode_string(raw: &str) -> Option<std::borrow::Cow<'_, str>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn token_index_keeps_strict_grammar_and_enforces_its_budget() {
+        for invalid in [
+            "[1,]",
+            "[true false]",
+            "[01]",
+            r#"{"a":1 "b":2}"#,
+            r#"{"a":1,}"#,
+            "{a:1}",
+            "null null",
+            "true/*x*/",
+            "[NaN]",
+            "[+1]",
+            "[.1]",
+            "[1.]",
+            "{",
+            "[",
+            "",
+        ] {
+            assert!(
+                PagedJson::new(invalid.into()).page(0, 0).is_err(),
+                "accepted {invalid}"
+            );
+        }
+        let source = r#"{"a":0,"\u0061":1,"a":2}"#;
+        let indexed = PagedJson::new(source.into());
+        assert!(
+            indexed
+                .page(0, 0)
+                .unwrap()
+                .rows
+                .iter()
+                .all(|row| row.duplicate)
+        );
+        let limited = PagedJson::with_node_limit(source.into(), 2);
+        assert!(limited.page(0, 0).is_err());
+        assert_eq!(limited.source_page(0).text, source);
+    }
 
     #[test]
     fn pages_wide_branches_and_keeps_exact_values_and_duplicates() {

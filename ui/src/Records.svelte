@@ -296,7 +296,7 @@
         {:else if message}{message}
         {:else if result}
           {result.total.toLocaleString()} {result.total === 1 ? 'row' : 'rows'}
-          {#if result.partial} · Partial, first 300,000 input records{/if}
+          {#if result.partial} · Partial, first 300,000 matches{/if}
           {#if result.ambiguous} · {result.ambiguous.toLocaleString()} ambiguous rows skipped in comparisons{/if}
         {:else if !ready}<span class="busy">Waiting for document…</span>
         {/if}

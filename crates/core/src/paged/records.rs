@@ -344,7 +344,7 @@ impl RecordResult {
         if !index
             .entries
             .get(scope as usize)
-            .is_some_and(|entry| matches!(entry.kind, Kind::Array))
+            .is_some_and(|entry| entry.records)
         {
             return Err("Choose an array of objects in Structure.".into());
         }
@@ -366,16 +366,9 @@ impl RecordResult {
             .iter()
             .map(Condition::compile)
             .collect::<Result<Vec<_>, _>>()?;
-        let all_records = index.child_ids(scope);
-        let partial = all_records.len() > ROW_LIMIT;
-        let (records, remainder) = all_records.split_at(all_records.len().min(ROW_LIMIT));
-        for &row in remainder {
-            ensure_current(&cancelled)?;
-            if !matches!(index.entries[row as usize].kind, Kind::Object) {
-                return Err("The array contains values other than objects.".into());
-            }
-        }
+        let records = index.child_ids(scope);
         let fields = index.discover(source, records);
+        let mut partial = false;
         let columns = if query.columns.is_empty() {
             fields
                 .iter()
@@ -386,15 +379,12 @@ impl RecordResult {
         } else {
             query.columns.clone()
         };
-        let mut rows = Vec::with_capacity(records.len());
+        let mut rows = Vec::with_capacity(records.len().min(ROW_LIMIT));
         let mut keys = Vec::new();
         let mut key_bytes = 0;
         let mut ambiguous = 0;
         for &row in records {
             ensure_current(&cancelled)?;
-            if !matches!(index.entries[row as usize].kind, Kind::Object) {
-                return Err("The array contains values other than objects.".into());
-            }
             let mut skip = false;
             let mut accepted = query.filters.is_empty() || !query.any;
             for (condition, target) in query.filters.iter().zip(&operands) {
@@ -408,6 +398,10 @@ impl RecordResult {
                 }
             }
             if accepted {
+                if rows.len() + keys.len() == ROW_LIMIT {
+                    partial = true;
+                    break;
+                }
                 if let Some(sort) = &query.sort {
                     let key = match index.cell(source, row, &sort.field) {
                         Cell::Missing => SortKey::Other(2),
@@ -589,6 +583,26 @@ mod tests {
             true,
             || false,
         )
+    }
+
+    #[test]
+    fn finds_records_beyond_the_result_budget() {
+        let source = format!(r#"[{}{{"status":503}}]"#, "{},".repeat(ROW_LIMIT));
+        let result = query(
+            &source,
+            TableQuery {
+                filters: vec![Condition {
+                    field: vec!["status".into()],
+                    op: Operator::Equals,
+                    operand: "503".into(),
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let page = result.page(0);
+        assert_eq!(page.total, 1);
+        assert!(!page.partial);
     }
 
     #[test]

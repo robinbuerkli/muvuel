@@ -1,7 +1,8 @@
-use crate::{LargeFiles, save_json_checked};
+use crate::{LargeDocument, LargeFiles, save_json_checked};
 use muvuel_core::{
     FindOptions, FindResult, MAX_BYTES, PagedJson, RecordPage, RecordResult, TableQuery,
 };
+use std::io::{Read, Seek, SeekFrom};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering::Relaxed},
@@ -71,15 +72,31 @@ pub(crate) async fn find_in_document(
     job: u64,
     source: Option<String>,
     options: FindOptions,
+    from: Option<usize>,
     files: State<'_, LargeFiles>,
     jobs: State<'_, Jobs>,
 ) -> Result<FindResult, String> {
     let document = source.is_none().then(|| files.get(id)).flatten();
+    let from = from.unwrap_or(0);
     jobs.run(job, move |cancelled| match source {
-        Some(source) => muvuel_core::find_draft(source, &options, cancelled),
-        None => document
-            .ok_or("The file has not finished loading.")?
-            .find(&options, cancelled),
+        Some(source) => muvuel_core::find_draft_from(source, &options, from, cancelled),
+        None => match document.ok_or("The file has not finished loading.")? {
+            LargeDocument::Indexed(document) => document.find_from(&options, from, cancelled),
+            LargeDocument::Disk(reference) => {
+                let mut file = reference.reopen()?;
+                let from = (from as u64).min(reference.bytes);
+                file.seek(SeekFrom::Start(from))
+                    .map_err(|_| "Could not seek to the Find position.")?;
+                let result = muvuel_core::find_text(
+                    (&mut file).take(reference.bytes - from),
+                    &options,
+                    from as usize,
+                    cancelled,
+                )?;
+                reference.unchanged(&file)?;
+                Ok(result)
+            }
+        },
     })
     .await
 }
@@ -100,7 +117,9 @@ pub(crate) async fn query_records(
         let document = match source {
             Some(source) if source.len() <= MAX_BYTES => Arc::new(PagedJson::new(source)),
             Some(_) => return Err("This draft exceeds the editable size limit.".into()),
-            None => retained.ok_or("The file has not finished loading.")?,
+            None => retained
+                .ok_or("The file has not finished loading.")?
+                .indexed()?,
         };
         let result = Arc::new(RecordResult::build(document, &query, editor, cancelled)?);
         let page = result.page(0);

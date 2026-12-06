@@ -2,7 +2,6 @@ use super::{MAX_BYTES, strict_ast, validate_whitespace};
 use std::io::Write;
 
 const DRAFT_LIMIT: &str = "Formatted JSON would exceed the 1 MiB editing limit.";
-const COPY_LIMIT: &str = "Formatted JSON would exceed the 256 MiB export limit.";
 const INDENT: [u8; 1024] = [b' '; 1024];
 
 fn spacing(previous: u8, first: u8, depth: usize) -> Result<(&'static str, usize), &'static str> {
@@ -83,7 +82,7 @@ pub fn format_json(source: &str) -> Result<String, String> {
 }
 
 pub(crate) fn format_copy(source: &str, output: impl Write) -> Result<(), String> {
-    format_validated(source, output, 256 * MAX_BYTES, COPY_LIMIT)
+    format_validated(source, output, usize::MAX, "Formatted output is too large.")
 }
 
 fn format_validated(

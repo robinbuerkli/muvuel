@@ -246,10 +246,12 @@ mod tests {
         assert_eq!(reopened.tabs[0].page, 200);
         assert_eq!(reopened.tabs[0].cursor, 8192);
         let reference = store.large_file(7).unwrap();
-        let (_, restored) = crate::read_file(&reference.path, Some(&reference)).unwrap();
+        let restored = reference
+            .read_all(&mut reference.reopen().unwrap())
+            .unwrap();
         assert_eq!(restored, source);
         assert!(!abandoned.path.exists());
         fs::write(&reference.path, "null").unwrap();
-        assert!(crate::read_file(&reference.path, Some(&reference)).is_err());
+        assert!(reference.reopen().is_err());
     }
 }
