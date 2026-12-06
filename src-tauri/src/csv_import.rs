@@ -14,8 +14,9 @@ pub(crate) fn to_json(source: &str) -> Result<String, String> {
             .delimiter(delimiter)
             .from_reader(source.as_bytes())
     };
-    let delimiter = [b',', b';', b'\t']
-        .into_iter()
+    let delimiter = b",;\t"
+        .iter()
+        .copied()
         .max_by_key(|&delimiter| {
             let mut sample = reader(delimiter);
             let width = sample.headers().map_or(0, StringRecord::len);
