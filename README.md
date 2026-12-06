@@ -1,17 +1,23 @@
 # Muvuel
 
-A fast, local-first JSON workbench for inspecting and formatting large payloads, with keyboard navigation and session restore. Muvuel (*moo-VWEL*) blends *mudar* (“to change”) and *vuelta* (“a turn”). Built with Rust, Tauri, and Svelte.
+A local-first workbench for editing and inspecting JSON and XML, browsing large files, and exploring tabular data. Muvuel (*moo-VWEL*) blends *mudar* (“to change”) and *vuelta* (“a turn”). Built with Rust, Tauri, and Svelte.
 
-![Muvuel showing example JSON beside its expandable structure tree, with the selected value’s JSON Pointer below.](docs/muvuel-screenshot.png)
+![Muvuel showing a delivery event in the Source and Structure panes, with the selected value’s path below the tree.](docs/muvuel-screenshot.png)
 
-- Edit JSON drafts or browse large files directly from disk.
-- Jump from a tree value to its source, copy its JSON Pointer, or format JSON while preserving key order, duplicate keys, and number spellings.
-- Find keys, values, or raw source with `⌘F` or `Ctrl+F`. Open an array of objects as a records table to filter, sort, and export its rows. Use field paths like `/properties/status` for nested columns.
-- Resume your local workspace across launches. Open Commands with `⌘⇧P` or `Ctrl+Shift+P` to navigate and switch between system, light, and dark appearance.
+## Features
+
+- **Source and Structure** — Edit JSON or XML drafts in a resizable split view, browse large files from disk, and jump from a tree selection to its source. Copy values, JSON Pointers, or namespace-aware XML paths.
+- **Formatting** — Format JSON while preserving key order, duplicate keys, and number spellings. Preview formatted XML.
+- **Find** — Press `⌘F` or `Ctrl+F` to search keys, XML names, values, or raw source with text or regex. Open the results list to see matches in context and jump to their source.
+- **Records** — Browse arrays of JSON objects and repeated XML elements as tables. Filter and sort rows, choose columns with nested paths such as `/properties/status`, save views, and export matching JSON records as JSON, CSV, or XLSX.
+- **CSV and Excel import** — Browse delimited text and Excel worksheets as read-only Records tables backed by local JSON snapshots. CSV import detects commas, semicolons, and tabs, uses the first row as headers, and preserves cells as text. XLSX import uses the first populated row as headers, opens the first sheet with data rows, and lists the other sheets in Structure. It shows saved formula results when available.
+- **HTTP archives** — Open a `.har` capture to browse requests by method, URL, status, and timing. Select a row to jump to its original JSON.
+- **Workspace** — Resume regular tabs across launches. Use the command palette (`⌘⇧P` or `Ctrl+Shift+P`) for keyboard navigation and system, light, or dark appearance.
+- **Private tabs** — Choose **New Private Tab** in Commands or press `⌘⇧T` or `Ctrl+Shift+T` for a session-only tab. Files opened or dropped from a private tab are also private. Private tabs, their Find and Records state, and commands run from them are excluded from workspace recovery and palette recents. Explicit exports still write to the location you choose.
 
 ## Records table preview
 
-![Muvuel’s Records table showing five shipped orders filtered by status and sorted by total.](docs/muvuel-records.png)
+![Muvuel’s Records table showing shipped orders filtered by status and sorted by total in descending order.](docs/muvuel-records.png)
 
 ## Downloads
 
