@@ -1,0 +1,81 @@
+<script lang="ts">
+  import { visibleRows, type Node } from './tree';
+
+  let { nodes, expanded, selected, choose, toggle }: {
+    nodes: readonly Node[];
+    expanded: readonly number[];
+    selected: number | null;
+    choose: (index: number) => void;
+    toggle: (index: number) => void;
+  } = $props();
+
+  const rowHeight = 32;
+  let viewport: HTMLDivElement;
+  let y = $state(0);
+  let height = $state(0);
+  const rows = $derived(visibleRows(nodes, expanded));
+  const first = $derived(Math.max(0, Math.floor(y / rowHeight) - 5));
+  const shown = $derived(rows.slice(first, Math.ceil((y + height) / rowHeight) + 5));
+  const active = $derived(selected ?? rows[0]);
+
+  function move(position: number) {
+    const index = rows[position];
+    if (index === undefined) return;
+    choose(index);
+    const top = position * rowHeight;
+    if (top < y) viewport.scrollTop = top;
+    if (top + rowHeight > y + height) viewport.scrollTop = top + rowHeight - height;
+  }
+
+  function navigate(event: KeyboardEvent) {
+    if (active === undefined) return;
+    const position = rows.indexOf(active);
+    const node = nodes[active];
+    switch (event.key) {
+      case 'ArrowDown': move(position + 1); break;
+      case 'ArrowUp': move(position - 1); break;
+      case 'Home': move(0); break;
+      case 'End': move(rows.length - 1); break;
+      case 'ArrowRight':
+        if (node.children && !expanded.includes(active)) toggle(active);
+        else if (node.children) move(position + 1);
+        break;
+      case 'ArrowLeft':
+        if (node.children && expanded.includes(active)) toggle(active);
+        else if (node.parent !== null) move(rows.indexOf(node.parent));
+        break;
+      case 'Enter': if (node.children) toggle(active); break;
+      default: return;
+    }
+    event.preventDefault();
+  }
+</script>
+
+<div class="tree-scroll" role="tree" aria-label="JSON structure" tabindex="0"
+  aria-activedescendant={active !== undefined && shown.includes(active) ? `node-${active}` : undefined}
+  bind:this={viewport} bind:clientHeight={height} onscroll={() => y = viewport.scrollTop} onkeydown={navigate}>
+  <div style:height={`${rows.length * rowHeight}px`} class="tree-space">
+    <div style:transform={`translateY(${first * rowHeight}px)`}>
+      {#each shown as index (index)}
+        {@const node = nodes[index]}
+        <div role="treeitem" id={`node-${index}`} aria-level={node.depth + 1} aria-selected={active === index}
+          aria-expanded={node.children ? expanded.includes(index) : undefined}
+          class="tree-row" class:chosen={active === index} tabindex="-1"
+          style:padding-left={`${12 + Math.min(node.depth, 24) * 17}px`}
+          onclick={() => { viewport.focus(); choose(index); }} onkeydown={undefined}>
+          {#if node.children}
+            <button class="branch" type="button" aria-label={`${expanded.includes(index) ? 'Collapse' : 'Expand'} ${node.label}`}
+              tabindex="-1" onclick={(event) => { event.stopPropagation(); viewport.focus(); choose(index); toggle(index); }}>
+              {expanded.includes(index) ? '⌄' : '›'}
+            </button>
+          {:else}
+            <span class="leaf" aria-hidden="true">·</span>
+          {/if}
+          <span class="node-label" title={node.label}>{node.label || '""'}</span>
+          <span class={`node-value ${node.kind}`} title={node.preview}>{node.preview}</span>
+          {#if node.duplicate}<span class="duplicate" title="Duplicate key">duplicate</span>{/if}
+        </div>
+      {/each}
+    </div>
+  </div>
+</div>
