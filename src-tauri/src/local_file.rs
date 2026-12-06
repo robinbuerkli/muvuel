@@ -223,6 +223,8 @@ mod tests {
             .as_file()
             .set_times(std::fs::FileTimes::new().set_modified(source.reference.modified.unwrap()))
             .unwrap();
+        // Windows lets us rename the open source but won't overwrite it in place.
+        std::fs::rename(&path, folder.path().join("previous.json")).unwrap();
         replacement.persist(path).unwrap();
 
         assert!(source.reference.reopen().is_ok());
