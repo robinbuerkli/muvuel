@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
@@ -7,7 +7,7 @@
   import Tree from './Tree.svelte';
   import Large from './Large.svelte';
   import Palette from './Palette.svelte';
-  import Find, { type FindOptions } from './Find.svelte';
+  import Find, { type FindOptions, type FindTarget } from './Find.svelte';
   import Records, { parseField, type TableState } from './Records.svelte';
   import type { Command } from './commands';
   import { pointer, type Node } from './tree';
@@ -65,6 +65,8 @@
   let find = $state<Find>();
   let records = $state<Records>();
   let highlight = $state<{ id: number; start: number; end: number }>();
+  let foundNode = $state.raw<{ id: number; target: FindTarget }>();
+  const selectedMatch = $derived(foundNode?.id === activeId ? foundNode.target : undefined);
   let documents = $state<HTMLElement>();
   let palette: Palette;
   let dragging = $state(false);
@@ -117,6 +119,24 @@
   const selected = $derived(nodes[active.selected ?? 0]);
   const path = $derived(selected ? pointer(nodes, active.selected ?? 0) : null);
   const hasDraftText = $derived(!active.large && Boolean(active.source.trim()));
+
+  $effect(() => {
+    const match = selectedMatch;
+    const structure = nodes;
+    if (active.large || !match || !structure[match.node]) return;
+    untrack(() => {
+      const expanded = new Set(active.expanded);
+      for (let parent = structure[match.node].parent; parent !== null; parent = structure[parent].parent) {
+        expanded.add(parent);
+      }
+      if (active.selected !== match.node || expanded.size !== active.expanded.length) {
+        active.selected = match.node;
+        active.expanded = [...expanded];
+        changed();
+      }
+      void tick().then(() => { if (selectedMatch === match) tree?.reveal(match.node); });
+    });
+  });
 
   let parsing = false;
   let queued: { id: number; source: string } | undefined;
@@ -267,6 +287,7 @@
     if (index === -1) return;
     const [tab] = tabs.splice(index, 1);
     if (highlight?.id === id) highlight = undefined;
+    if (foundNode?.id === id) foundNode = undefined;
     if (tab.large) {
       largeReady.delete(id);
       void invoke('close_large', { id }).catch(() => {});
@@ -279,6 +300,7 @@
 
   function edit(source: string) {
     if (active.source === source) return;
+    if (selectedMatch) foundNode = undefined;
     active.source = source;
     if (active.table?.open && !active.table.query.path) active.table = { ...active.table, open: false };
     active.selected = null;
@@ -390,6 +412,7 @@
 
   function selectNode(index: number) {
     if (active.selected === index) return;
+    if (selectedMatch) foundNode = undefined;
     active.selected = index;
     changed();
   }
@@ -414,13 +437,26 @@
     else changed();
   }
 
+  function revealFind([start, end]: [number, number], target?: FindTarget | null) {
+    foundNode = target ? { id: activeId, target } : undefined;
+    if (target) {
+      if (active.large) {
+        active.scope = target.scope;
+        active.page = target.offset;
+      }
+      changeView('split');
+    }
+    return revealRange(start, end, false);
+  }
+
   function recordScope() {
-    return active.large ? largeView?.recordScope() : selected?.kind === 'array' ? active.selected ?? 0 : undefined;
+    return active.large ? largeView?.recordScope() : selectedMatch?.records ?? (selected?.kind === 'array' ? active.selected ?? 0 : undefined);
   }
 
   function openRecords(scope = recordScope()) {
     if (scope === undefined) return;
-    const arrayPath = !active.large && path !== null ? parseField(path) : undefined;
+    const targetPath = !active.large && nodes[scope] ? pointer(nodes, scope) : null;
+    const arrayPath = targetPath !== null ? parseField(targetPath) : undefined;
     const previous = active.table;
     const same = previous?.query.scope === scope && JSON.stringify(previous.query.path ?? undefined) === JSON.stringify(arrayPath);
     active.table = {
@@ -659,7 +695,7 @@
     {#key active.id}
       <Find bind:this={find} id={active.id} source={active.large ? undefined : active.source} saved={active.find}
         ready={ready && (!active.large || largeReady.has(active.id))}
-        save={(options) => { active.find = options; changed(); }} reveal={(start, end) => revealRange(start, end, false)}
+        save={(options) => { active.find = options; changed(); }} reveal={revealFind}
         dismiss={() => void focusPane(active.view === 'tree' ? 'tree' : 'source')} />
     {/key}
 
@@ -667,7 +703,8 @@
       {#key active.id}
         <Large bind:this={largeView} id={active.id} bytes={active.large.bytes} view={active.view} scope={active.scope ?? 0} offset={active.page ?? 0}
           position={active.cursor} end={highlight?.id === active.id && highlight.start === active.cursor ? highlight.end : undefined} ready={loadLarge}
-          browse={(scope, offset) => { active.scope = scope; active.page = offset; changed(); }}
+          match={selectedMatch}
+          browse={(scope, offset) => { foundNode = undefined; active.scope = scope; active.page = offset; changed(); }}
           locate={(position) => { highlight = undefined; active.cursor = position; changed(); }}
           jump={(position) => { highlight = undefined; active.cursor = position; if (active.view === 'tree') changeView('split'); else changed(); }}
           records={openRecords} />
@@ -698,7 +735,11 @@
                 <code title={path ?? 'Duplicate keys make this pointer ambiguous'}>{path === null ? 'Ambiguous pointer' : path || '(root)'}</code>
                 <div class="inspector-actions">
                   <button type="button" onclick={showSelected}>Show in source</button>
-                  {#if selected.kind === 'array'}<button type="button" onclick={() => openRecords()}>Open records table</button>{/if}
+                  {#if recordScope() !== undefined}
+                    <button type="button" onclick={() => openRecords()}>
+                      {selected.kind === 'array' ? 'Open records table' : 'Open containing records table'}
+                    </button>
+                  {/if}
                   <button type="button" disabled={path === null} onclick={copyPointer}>Copy pointer</button>
                   <button type="button" onclick={copyValue}>Copy value</button>
                 </div>

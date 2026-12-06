@@ -34,6 +34,7 @@ struct Entry {
     children: (u32, u32),
     kind: Kind,
     duplicate: bool,
+    records: bool,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -186,6 +187,7 @@ impl Index {
             kind,
             children: (first as u32, count as u32),
             duplicate,
+            records: matches!(value, Value::Array(array) if array.elements.iter().all(|item| matches!(item, Value::Object(_)))),
         });
         self.children.resize(first + count, 0);
         match value {

@@ -1,4 +1,4 @@
-use super::{Kind, PagedJson};
+use super::{Index, Kind, PAGE_ROWS, PagedJson};
 use crate::{MAX_BYTES, offset_to_utf16};
 use memchr::{memchr, memmem::Finder};
 use regex::{Regex, RegexBuilder};
@@ -29,8 +29,61 @@ enum Scope {
 #[derive(Default, Serialize)]
 pub struct FindResult {
     matches: Vec<[usize; 2]>,
+    targets: Vec<Option<FindTarget>>,
     partial: bool,
     raw: bool,
+}
+
+#[derive(Serialize)]
+struct FindTarget {
+    node: u32,
+    scope: u32,
+    offset: usize,
+    records: Option<u32>,
+}
+
+impl Index {
+    fn find_target(&self, position: usize) -> Option<FindTarget> {
+        let start = |entry: &super::Entry| {
+            if entry.key.1 == 0 {
+                entry.start
+            } else {
+                entry.key.0
+            }
+        };
+        // Entries are in source order, including the keys that precede their values.
+        let mut node = self
+            .entries
+            .partition_point(|entry| start(entry) as usize <= position)
+            .checked_sub(1)? as u32;
+        while self.entries.get(node as usize)?.end as usize <= position {
+            node = self.entries[node as usize].parent;
+        }
+        Some(self.target(node))
+    }
+
+    fn target(&self, node: u32) -> FindTarget {
+        let entry = self.entries[node as usize];
+        let mut ancestor = node;
+        let mut records = None;
+        while let Some(entry) = self.entries.get(ancestor as usize) {
+            if entry.records {
+                records = Some(ancestor);
+                break;
+            }
+            ancestor = entry.parent;
+        }
+        FindTarget {
+            node,
+            scope: if entry.parent == u32::MAX {
+                node
+            } else {
+                entry.parent
+            },
+            offset: entry.position as usize / PAGE_ROWS * PAGE_ROWS,
+            records,
+        }
+    }
 }
 
 pub fn find_draft(
@@ -63,22 +116,24 @@ impl PagedJson {
         cancelled: impl Fn() -> bool,
     ) -> Result<FindResult, String> {
         let matcher = Matcher::new(options)?;
+        let index = self.index.as_ref().ok();
         let mut scan = Scan {
             matcher,
+            index,
             result: FindResult::default(),
             regex_bytes: REGEX_BYTES,
             cancelled,
         };
-        let index = self.index.as_ref().ok();
         scan.result.raw = index.is_none() || matches!(options.scope, Scope::Source);
         if scan.result.raw {
-            scan.token(&self.source, 0, false);
+            scan.token(&self.source, 0, false, None);
         } else if let Some(index) = index {
-            for entry in &index.entries {
+            for (id, entry) in index.entries.iter().enumerate() {
+                let node = Some(id as u32);
                 let (start, end) = (entry.key.0 as usize, entry.key.1 as usize);
                 if end != 0
                     && !matches!(options.scope, Scope::Values)
-                    && !scan.token(&self.source[start..end], start, true)
+                    && !scan.token(&self.source[start..end], start, true, node)
                 {
                     break;
                 }
@@ -88,6 +143,7 @@ impl PagedJson {
                         &self.source[entry.start as usize..entry.end as usize],
                         entry.start as usize,
                         matches!(entry.kind, Kind::String),
+                        node,
                     )
                 {
                     break;
@@ -135,13 +191,14 @@ impl<'a> Matcher<'a> {
 
 struct Scan<'a, F> {
     matcher: Matcher<'a>,
+    index: Option<&'a Index>,
     result: FindResult,
     regex_bytes: usize,
     cancelled: F,
 }
 
 impl<F: Fn() -> bool> Scan<'_, F> {
-    fn token(&mut self, raw: &str, base: usize, quoted: bool) -> bool {
+    fn token(&mut self, raw: &str, base: usize, quoted: bool, node: Option<u32>) -> bool {
         if (self.cancelled)() {
             self.result.partial = true;
             return false;
@@ -175,6 +232,10 @@ impl<F: Fn() -> bool> Scan<'_, F> {
                 [offsets.advance(start), offsets.advance(end)]
             });
             result.matches.push([base + start, base + end]);
+            result.targets.push(self.index.and_then(|index| match node {
+                Some(id) => Some(index.target(id)),
+                None => index.find_target(base + start),
+            }));
             true
         };
 
@@ -315,12 +376,35 @@ mod tests {
     }
 
     #[test]
+    fn links_matches_to_their_structure_nodes_and_nearest_record_array() {
+        let doc = PagedJson::new(
+            r#"{"events":[{"status":"missing","children":[{"status":"found"}]}],"mixed":[{},1]}"#
+                .into(),
+        );
+        let index = doc.index.as_ref().unwrap();
+        let mut query = options("found");
+        for scope in [Scope::Values, Scope::Source] {
+            query.scope = scope;
+            let result = doc.find(&query, || false).unwrap();
+            let target = result.targets[0].as_ref().unwrap();
+            assert_eq!((target.node, target.scope, target.records), (6, 5, Some(4)));
+            assert!(index.entries[target.records.unwrap() as usize].records);
+        }
+        let result = doc.find(&options("events"), || false).unwrap();
+        let target = result.targets[0].as_ref().unwrap();
+        assert_eq!((target.node, target.scope, target.records), (1, 0, Some(1)));
+        let result = doc.find(&options("mixed"), || false).unwrap();
+        assert_eq!(result.targets[0].as_ref().unwrap().records, None);
+    }
+
+    #[test]
     fn handles_raw_source_and_regex_errors_and_utf16() {
         let mut query = options("(?m)^");
         query.regex = true;
         let invalid = find_draft("🚀not json\nstill invalid".into(), &query, || false).unwrap();
         assert!(invalid.raw);
         assert_eq!(invalid.matches, [[0, 0], [11, 11]]);
+        assert!(invalid.targets.iter().all(Option::is_none));
         query.term = "[".into();
         assert!(find_draft("42".into(), &query, || false).is_err());
     }

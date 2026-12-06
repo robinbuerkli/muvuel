@@ -1,19 +1,20 @@
 <script module lang="ts">
   export type FindOptions = { term: string; scope: 'both' | 'keys' | 'values' | 'source'; caseSensitive: boolean; regex: boolean };
+  export type FindTarget = { node: number; scope: number; offset: number; records: number | null };
 </script>
 
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte';
   import { analyze } from './analysis';
 
-  type Result = { matches: [number, number][]; partial: boolean; raw: boolean };
+  type Result = { matches: [number, number][]; targets: (FindTarget | null)[]; partial: boolean; raw: boolean };
   let { id, source, ready, saved, save, reveal, dismiss }: {
     id: number;
     source?: string;
     ready: boolean;
     saved?: FindOptions;
     save: (options: FindOptions) => void;
-    reveal: (start: number, end: number) => void;
+    reveal: (range: [number, number], target?: FindTarget | null) => void;
     dismiss: () => void;
   } = $props();
 
@@ -61,7 +62,7 @@
     const count = matches.matches.length;
     const next = index < 0 ? (direction > 0 ? 0 : count - 1) : index + direction;
     index = matches.partial ? Math.max(0, Math.min(next, count - 1)) : (next + count) % count;
-    reveal(...matches.matches[index]);
+    reveal(matches.matches[index], matches.targets?.[index]);
   }
 
   export function cancelUnavailable() { return pending ? undefined : 'No search is running.'; }

@@ -194,6 +194,8 @@ async function benchmarkAnalysis() {
   const findStatus = () => statusOf('.find-bar');
   const recordStatus = () => statusOf('.records-head');
   const recordRows = () => [...document.querySelectorAll('.records-scroll tbody tr')];
+  const containingTable = () => [...document.querySelectorAll('.structure-pane button')]
+    .find((button) => button.textContent.trim() === 'Open containing records table');
   let nextRow = 0;
   const jump = async (workload) => {
     const previous = marker();
@@ -211,6 +213,17 @@ async function benchmarkAnalysis() {
   };
   submitFind('muvuel-bench-rare');
   await until(() => findStatus().includes('1 of 1') && marker()?.textContent === 'muvuel-bench-rare', 'a rare match outside the initial source page');
+  if (wide) {
+    await until(() => inBranch('99999') && tree().querySelector('[aria-current="true"] .node-label')?.title === 'text',
+      'highlighted read-only Find result in Structure');
+    containingTable().click();
+    await until(() => recordStatus().includes('100,000'), 'the containing table from the read-only match');
+    find('[aria-label="Close records table"]').click();
+    for (const name of ['records', 'root']) {
+      find('nav[aria-label="Current branch"] button').click();
+      await until(() => inBranch(name), 'the parent branch');
+    }
+  }
   submitFind('muvuel-bench-cancel');
   await until(() => find('.find-bar')?.textContent.includes('Cancel'), 'a cancellable Find job');
   [...find('.find-bar').querySelectorAll('button')].find((button) => button.textContent === 'Cancel').click();
@@ -288,7 +301,7 @@ async function benchmarkAnalysis() {
   }
   const fixture = tabs()[1].querySelector('.tab-label').title;
   const files = new DataTransfer();
-  files.items.add(new File(['{\r\n  "🚀":"s\\u006eow snow"\r\n}'], 'Find example.json'));
+  files.items.add(new File(['{\r\n  "events":[{"🚀":"s\\u006eow snow"}]\r\n}'], 'Find example.json'));
   window.dispatchEvent(new DragEvent('drop', { dataTransfer: files }));
   await until(() => document.querySelector('h1')?.textContent === 'Find example.json' && find('.cm-editor'), 'CRLF draft');
   key(document.activeElement, 'f', { metaKey: mac, ctrlKey: !mac });
@@ -300,8 +313,12 @@ async function benchmarkAnalysis() {
     return view.state.sliceDoc(from, to);
   };
   await until(() => findStatus().includes('1 of 2') && selected() === 's\\u006eow', 'decoded draft Find range');
+  await until(() => find('[role="treeitem"][aria-selected="true"] .node-label')?.title === '🚀',
+    'selected Find result inside a collapsed record');
   key(find('.find-bar input'), 'Enter', { shiftKey: true });
   await until(() => findStatus().includes('2 of 2') && selected() === 'snow', 'wrapped previous draft match');
+  containingTable().click();
+  await until(() => recordStatus().includes('1 row'), 'the containing table from the draft match');
   return { fixture, webview: navigator.userAgent, results };
 }
 

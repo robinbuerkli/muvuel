@@ -2,13 +2,14 @@
   import { onMount } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import type { Command } from './commands';
+  import type { FindTarget } from './Find.svelte';
 
   type Row = { id: number; label: string; kind: string; preview: string; children: number; start: number; duplicate: boolean };
   type Page = { scope: Row; parent: number | null; parentOffset: number; offset: number; rows: Row[] };
   type Diagnostic = { message: string; offset: number };
   type Source = { text: string; start: number; end: number; anchor: number; highlight_end: number | null };
 
-  let { id, bytes, view, scope, offset, position, end, ready, browse, locate, jump, records }: {
+  let { id, bytes, view, scope, offset, position, end, match, ready, browse, locate, jump, records }: {
     id: number;
     bytes: number;
     view: 'source' | 'split' | 'tree';
@@ -16,6 +17,7 @@
     offset: number;
     position: number;
     end?: number;
+    match?: FindTarget;
     ready: (id: number) => Promise<void>;
     browse: (scope: number, offset: number) => void;
     locate: (position: number) => void;
@@ -32,6 +34,7 @@
   let sourceError = $state('');
   let paging = $state(false);
   let marker = $state<HTMLElement>();
+  let structure = $state<HTMLDivElement>();
   let rowInput = $state<HTMLInputElement>();
   const page = $derived(result && 'rows' in result ? result : undefined);
   const diagnostic = $derived(result && 'diagnostic' in result ? result.diagnostic : undefined);
@@ -39,6 +42,7 @@
     ? source.highlight_end : source.anchor + ((source.text.codePointAt(source.anchor) ?? 0) > 0xffff ? 2 : 1)) : 0);
   const showSource = $derived(view !== 'tree');
   const showStructure = $derived(view !== 'source');
+  const recordTarget = $derived(match?.records ?? (page?.scope.kind === 'array' ? scope : undefined));
   const sourceUnavailable = () => showSource && source && sourcePosition === position && !sourceError ? undefined : 'Open Source and wait for its page.';
   const branchUnavailable = () => showStructure && page && !paging && !treeError ? undefined : 'Open Structure and wait for its page.';
   const previousSourceUnavailable = () => sourceUnavailable() ?? (source?.start === 0 ? 'Already at the first source page.' : undefined);
@@ -67,7 +71,7 @@
   ];
 
   export function getCommands() { return commands; }
-  export function recordScope() { return !branchUnavailable() && page?.scope.kind === 'array' ? scope : undefined; }
+  export function recordScope() { return !branchUnavailable() ? recordTarget : undefined; }
 
   function goToChild(event: SubmitEvent) {
     event.preventDefault();
@@ -119,6 +123,11 @@
   $effect(() => {
     marker?.scrollIntoView({ block: 'nearest' });
   });
+
+  $effect(() => {
+    const node = match?.node;
+    if (node !== undefined) structure?.querySelector('[data-node="' + node + '"]')?.scrollIntoView({ block: 'nearest' });
+  });
 </script>
 
 <main class="workbench" class:split={view === 'split' && loaded}>
@@ -167,19 +176,23 @@
             {#if page.parent !== null}
               <button type="button" disabled={Boolean(parentUnavailable())} onclick={goToParent}>Parent</button>
             {/if}
-            <code title={page.scope.label}>{page.scope.label}</code>
+            <code class:matched={match?.node === page.scope.id} title={page.scope.label}>{page.scope.label}</code>
             <button type="button" disabled={Boolean(branchUnavailable())} onclick={showBranch}>Show in source</button>
-            {#if page.scope.kind === 'array'}
-              <button type="button" disabled={Boolean(branchUnavailable())} onclick={() => records(scope)}>Open records table</button>
+            {#if recordTarget !== undefined}
+              {@const array = recordTarget}
+              <button type="button" disabled={Boolean(branchUnavailable())} onclick={() => records(array)}>
+                {array === scope ? 'Open records table' : 'Open containing records table'}
+              </button>
             {/if}
           </nav>
           {#key page}
-            <div class="tree-scroll" aria-busy={paging} tabindex="-1">
+            <div bind:this={structure} class="tree-scroll" aria-busy={paging} tabindex="-1">
               {#if page.rows.length === 0}
                 <div class="leaf-value"><code>{page.scope.preview}</code></div>
               {:else}
                 {#each page.rows as row (row.id)}
-                  <div class="large-row">
+                  <div class="large-row" class:matched={match?.node === row.id} data-node={row.id}
+                    aria-current={match?.node === row.id ? 'true' : undefined}>
                     {#if row.children > 0}
                       <button type="button" class="node-label" title={row.label} disabled={paging}
                         onclick={() => browse(row.id, 0)}>› {row.label || '""'}</button>
@@ -229,5 +242,6 @@
   .page-nav input { width: 70px; border: 1px solid var(--edge); border-radius: var(--radius); padding: 3px 5px; background: var(--source); color: var(--text); }
   .leaf-value { padding: 12px; }
   .large-row { min-height: 32px; }
+  .matched { background: var(--selection); }
   .row-source { margin-left: auto; }
 </style>
