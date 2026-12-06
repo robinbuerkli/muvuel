@@ -258,7 +258,7 @@ pub fn find_text(
 }
 
 enum Matcher<'a> {
-    Literal(Finder<'a>, usize),
+    Literal(Box<Finder<'a>>, usize),
     Folded(Regex, usize),
     Pattern(Regex),
 }
@@ -270,7 +270,10 @@ impl<'a> Matcher<'a> {
             return Err("Enter a search term up to 512 UTF-8 bytes.".into());
         }
         if !options.regex && options.case_sensitive {
-            return Ok(Self::Literal(Finder::new(term.as_bytes()), term.len()));
+            return Ok(Self::Literal(
+                Box::new(Finder::new(term.as_bytes())),
+                term.len(),
+            ));
         }
         let pattern = if options.regex {
             term.clone()
