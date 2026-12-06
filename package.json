@@ -14,15 +14,20 @@
     "bench:navigation": "sh ui/tests/run-navigation-benchmark.sh",
     "verify": "npm run check && npm test && npm run build && cargo fmt --all --check && cargo clippy --workspace --all-targets --features tauri/custom-protocol --locked -- -D warnings && cargo test --workspace --features tauri/custom-protocol --locked"
   },
-  "engines": { "node": ">=22.20.0" },
+  "engines": {
+    "node": ">=22.20.0"
+  },
   "dependencies": {
     "@codemirror/commands": "^6.8.1",
     "@codemirror/lang-json": "^6.0.2",
+    "@codemirror/lang-xml": "^6.1.0",
     "@codemirror/language": "^6.11.0",
     "@codemirror/state": "^6.5.2",
     "@codemirror/view": "^6.38.0",
     "@lezer/highlight": "^1.2.1",
     "@tauri-apps/api": "^2.0.0",
+    "ol": "10.11.0",
+    "pmtiles": "4.3.2",
     "svelte": "^5.0.0"
   },
   "devDependencies": {

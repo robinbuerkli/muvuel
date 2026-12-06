@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { visibleRows, type Node } from './tree';
 
   let { nodes, expanded, selected, choose, toggle, showJson }: {
@@ -18,6 +19,11 @@
   const first = $derived(Math.max(0, Math.floor(y / rowHeight) - 5));
   const shown = $derived(rows.slice(first, Math.ceil((y + height) / rowHeight) + 5));
   const active = $derived(selected ?? rows[0]);
+
+  onMount(() => {
+    const index = selected === null ? -1 : rows.indexOf(selected);
+    if (index >= 0) viewport.scrollTop = Math.max(0, (index + 1) * rowHeight - viewport.clientHeight);
+  });
 
   function move(position: number) {
     const index = rows[position];
@@ -58,8 +64,8 @@
   }
 </script>
 
-<span id="tree-reveal-help" hidden>Press Space to show the selected row in JSON.</span>
-<div class="tree-scroll" role="tree" aria-label="JSON structure" aria-describedby="tree-reveal-help" aria-keyshortcuts="Space" tabindex="0"
+<span id="tree-reveal-help" hidden>Press Space to show the selected row in Source.</span>
+<div class="tree-scroll" role="tree" aria-label="Document structure" aria-describedby="tree-reveal-help" aria-keyshortcuts="Space" tabindex="0"
   aria-activedescendant={active !== undefined && shown.includes(active) ? `node-${active}` : undefined}
   bind:this={viewport} bind:clientHeight={height} onscroll={() => y = viewport.scrollTop} onkeydown={navigate}>
   <div style:height={`${rows.length * rowHeight}px`} class="tree-space">
@@ -68,7 +74,7 @@
         {@const node = nodes[index]}
         <div role="treeitem" id={`node-${index}`} aria-level={node.depth + 1} aria-selected={active === index}
           aria-expanded={node.children ? expanded.includes(index) : undefined}
-          class="tree-row" class:chosen={active === index} tabindex="-1" title={`Show ${node.label || 'empty key'} in JSON (Space)`}
+          class="tree-row" class:chosen={active === index} tabindex="-1" title={`Show ${node.label || 'empty key'} in Source (Space)`}
           style:padding-left={`${12 + Math.min(node.depth, 24) * 17}px`}
           onclick={() => { viewport.focus(); showJson(index); }} onkeydown={undefined}>
           {#if node.children}

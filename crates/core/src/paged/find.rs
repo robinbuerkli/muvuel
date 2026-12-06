@@ -1,4 +1,7 @@
-use super::{Index, Kind, PAGE_ROWS, PagedJson};
+use super::{
+    Index, Kind, PAGE_ROWS, PagedJson, PagedXml,
+    xml::{XmlNode, unescape_xml},
+};
 use crate::{MAX_BYTES, offset_to_utf16};
 use memchr::{memchr, memmem::Finder};
 use regex::{Regex, RegexBuilder};
@@ -44,7 +47,84 @@ struct FindTarget {
     records: Option<u32>,
 }
 
+pub const FIND_CONTEXT_RADIUS: usize = 48;
+pub const FIND_CONTEXT_MATCH: usize = 128;
+
+#[derive(Deserialize)]
+pub struct FindContextRequest {
+    pub range: [usize; 2],
+    pub node: Option<u32>,
+}
+
+#[derive(Serialize)]
+pub struct FindContext {
+    pub path: Option<String>,
+    before: String,
+    matched: String,
+    after: String,
+}
+
+impl FindContext {
+    pub fn new(source: &str, [start, end]: [usize; 2], path: Option<String>) -> Self {
+        let start = source.floor_char_boundary(start.min(source.len()));
+        let end = end.max(start);
+        let shown_end =
+            source.ceil_char_boundary(end.min(start + FIND_CONTEXT_MATCH).min(source.len()));
+        let left = source.floor_char_boundary(start.saturating_sub(FIND_CONTEXT_RADIUS));
+        let right = source.ceil_char_boundary(
+            shown_end
+                .saturating_add(FIND_CONTEXT_RADIUS)
+                .min(source.len()),
+        );
+        let after = if shown_end < end {
+            "…"
+        } else {
+            &source[shown_end..right]
+        };
+        Self {
+            path,
+            before: source[left..start].into(),
+            matched: source[start..shown_end].into(),
+            after: after.into(),
+        }
+    }
+}
+
 impl Index {
+    fn context_path(&self, source: &str, mut id: u32) -> Option<String> {
+        let mut parts = Vec::new();
+        let mut bytes = 0;
+        loop {
+            let entry = self.entries.get(id as usize)?;
+            if entry.parent == u32::MAX {
+                break;
+            }
+            let (start, end) = entry.key;
+            let part = if end == 0 {
+                entry.position.to_string()
+            } else {
+                if end - start > 1024 {
+                    return None;
+                }
+                super::decode_string(&source[start as usize..end as usize])?
+                    .replace('~', "~0")
+                    .replace('/', "~1")
+            };
+            bytes += part.len() + 1;
+            if bytes > 1024 {
+                return None;
+            }
+            parts.push(part);
+            id = entry.parent;
+        }
+        parts.reverse();
+        Some(if parts.is_empty() {
+            String::new()
+        } else {
+            format!("/{}", parts.join("/"))
+        })
+    }
+
     fn find_target(&self, position: usize) -> Option<FindTarget> {
         let start = |entry: &super::Entry| {
             if entry.key.1 == 0 {
@@ -107,20 +187,191 @@ pub fn find_draft_from(
     }
     let document = PagedJson::new(source);
     let mut result = document.find_from(options, from, cancelled)?;
-    // Matches are disjoint and ordered, so convert them in a single pass.
-    let mut last = 0;
-    let mut utf16 = 0;
-    for range in &mut result.matches {
-        for offset in range {
-            utf16 += offset_to_utf16(&document.source[last..*offset], *offset - last);
-            last = *offset;
-            *offset = utf16;
-        }
-    }
+    draft_offsets(&mut result, &document.source);
     Ok(result)
 }
 
+fn draft_offsets(result: &mut FindResult, source: &str) {
+    let mut positions: Vec<_> = result.matches.iter().flatten().copied().collect();
+    positions.sort_unstable();
+    positions.dedup();
+    let mut last = 0;
+    let mut utf16 = 0;
+    let offsets: Vec<_> = positions
+        .iter()
+        .map(|&position| {
+            utf16 += offset_to_utf16(&source[last..position], position - last);
+            last = position;
+            utf16
+        })
+        .collect();
+    for offset in result.matches.iter_mut().flatten() {
+        *offset = offsets[positions.binary_search(offset).expect("known match offset")];
+    }
+}
+
+fn xml_target(nodes: &[XmlNode], node: u32) -> FindTarget {
+    let entry = &nodes[node as usize];
+    let mut parent = node;
+    let records = loop {
+        let ancestor = &nodes[parent as usize];
+        if ancestor.records.is_some() || parent == 0 {
+            break ancestor.records;
+        }
+        parent = ancestor.parent;
+    };
+    FindTarget {
+        node,
+        scope: entry.parent,
+        offset: entry.position / PAGE_ROWS * PAGE_ROWS,
+        records,
+    }
+}
+
+impl PagedXml {
+    pub fn find_context(&self, hit: &FindContextRequest) -> FindContext {
+        let path = self.index.as_ref().ok().and_then(|nodes| {
+            let id = hit.node? as usize;
+            nodes.get(id)?;
+            super::xml::bounded_path(nodes, id, 1024)
+        });
+        FindContext::new(&self.raw.source, hit.range, path)
+    }
+
+    pub fn find_from(
+        &self,
+        options: &FindOptions,
+        from: usize,
+        cancelled: impl Fn() -> bool,
+        editor: bool,
+    ) -> Result<FindResult, String> {
+        let source = &self.raw.source;
+        let nodes = self.index.as_ref().ok();
+        let mut scan = Scan {
+            matcher: Matcher::new(options)?,
+            index: None,
+            result: FindResult::default(),
+            regex_bytes: REGEX_BYTES,
+            cancelled,
+            from,
+        };
+        if let Some(nodes) = nodes.filter(|_| !matches!(options.scope, Scope::Source)) {
+            let expanded = !options.regex
+                && (options.term.starts_with("Q{") || options.term.starts_with("@Q{"));
+            for (id, node) in nodes.iter().enumerate().skip(1) {
+                if node.span.end < from {
+                    continue;
+                }
+                let target = || Some(xml_target(nodes, id as u32));
+                if !node.name.is_empty()
+                    && !matches!(options.scope, Scope::Values)
+                    && !scan.search_token(
+                        if expanded {
+                            &node.identity
+                        } else {
+                            &source[node.name.clone()]
+                        },
+                        |start, end| {
+                            if expanded {
+                                [node.name.start, node.name.end]
+                            } else {
+                                [node.name.start + start, node.name.start + end]
+                            }
+                        },
+                        |_| target(),
+                    )
+                {
+                    break;
+                }
+                if node.value.is_empty()
+                    || matches!(options.scope, Scope::Keys)
+                    || !matches!(node.kind, "attribute" | "text" | "cdata")
+                {
+                    continue;
+                }
+                let raw = &source[node.value.clone()];
+                if node.kind != "cdata" && raw.contains('&') {
+                    if raw.len() > MAX_BYTES {
+                        scan.result.partial = true;
+                        continue;
+                    }
+                    let Ok(decoded) = unescape_xml(raw) else {
+                        continue;
+                    };
+                    let mut shifts = Vec::new();
+                    let mut removed = 0;
+                    for (start, _) in raw.match_indices('&') {
+                        let stop = start + raw[start..].find(';').expect("validated reference") + 1;
+                        let length = unescape_xml(&raw[start..stop])
+                            .expect("validated reference")
+                            .len();
+                        removed += stop - start - length;
+                        shifts.push((stop - removed, removed));
+                    }
+                    let original = |at| {
+                        at + shifts[..shifts.partition_point(|&(end, _)| end <= at)]
+                            .last()
+                            .map_or(0, |&(_, total)| total)
+                    };
+                    if !scan.search_token(
+                        &decoded,
+                        |start, end| {
+                            [
+                                node.value.start + original(start),
+                                node.value.start + original(end),
+                            ]
+                        },
+                        |_| target(),
+                    ) {
+                        break;
+                    }
+                } else if !scan.search_token(
+                    raw,
+                    |start, end| [node.value.start + start, node.value.start + end],
+                    |_| target(),
+                ) {
+                    break;
+                }
+            }
+        } else {
+            scan.result.raw = true;
+            let start = if options.regex {
+                0
+            } else {
+                source.ceil_char_boundary(from.min(source.len()))
+            };
+            scan.search_token(
+                &source[start..],
+                |a, b| [start + a, start + b],
+                |at| {
+                    let nodes = nodes?;
+                    let mut id = nodes
+                        .partition_point(|node| node.span.start <= at)
+                        .checked_sub(1)?;
+                    while id > 0 && nodes[id].span.end <= at {
+                        id = nodes[id].parent as usize;
+                    }
+                    Some(xml_target(nodes, id as u32))
+                },
+            );
+        }
+        if editor {
+            draft_offsets(&mut scan.result, source);
+        }
+        Ok(scan.result)
+    }
+}
+
 impl PagedJson {
+    pub fn find_context(&self, hit: &FindContextRequest) -> FindContext {
+        let path = self
+            .index
+            .as_ref()
+            .ok()
+            .and_then(|index| index.context_path(&self.source, hit.node?));
+        FindContext::new(&self.source, hit.range, path)
+    }
+
     pub fn find(
         &self,
         options: &FindOptions,
@@ -354,30 +605,49 @@ impl<F: Fn() -> bool> Scan<'_, F> {
             (std::borrow::Cow::Borrowed(raw), base)
         };
 
+        let index = self.index;
+        self.search_token(
+            &text,
+            |start, end| {
+                let [start, end] = escaped.as_mut().map_or([start, end], |offsets| {
+                    [offsets.advance(start), offsets.advance(end)]
+                });
+                [base + start, base + end]
+            },
+            |at| {
+                index.and_then(|index| match node {
+                    Some(id) => Some(index.target(id)),
+                    None => index.find_target(at),
+                })
+            },
+        )
+    }
+
+    fn search_token(
+        &mut self,
+        text: &str,
+        mut coordinates: impl FnMut(usize, usize) -> [usize; 2],
+        target: impl Fn(usize) -> Option<FindTarget>,
+    ) -> bool {
         let result = &mut self.result;
         let mut add = |start, end| {
             if (self.cancelled)() {
                 result.partial = true;
                 return false;
             }
-            let [start, end] = escaped.as_mut().map_or([start, end], |offsets| {
-                [offsets.advance(start), offsets.advance(end)]
-            });
-            if base + start < self.from {
+            let [start, end] = coordinates(start, end);
+            if start < self.from {
                 return true;
             }
             if result.matches.len() == MATCH_LIMIT {
                 result.partial = true;
                 if !matches!(self.matcher, Matcher::Pattern(_)) {
-                    result.continuation = Some(base + start);
+                    result.continuation = Some(start);
                 }
                 return false;
             }
-            result.matches.push([base + start, base + end]);
-            result.targets.push(self.index.and_then(|index| match node {
-                Some(id) => Some(index.target(id)),
-                None => index.find_target(base + start),
-            }));
+            result.matches.push([start, end]);
+            result.targets.push(target(start));
             true
         };
 
@@ -387,7 +657,7 @@ impl<F: Fn() -> bool> Scan<'_, F> {
                     self.result.partial = true;
                     return true;
                 }
-                let mut hits = regex.find_iter(&text);
+                let mut hits = regex.find_iter(text);
                 let mut offset = 0;
                 loop {
                     let work = (text.len() - offset).max(1);
@@ -477,6 +747,56 @@ impl<'a> EscapedOffsets<'a> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn xml_find_maps_escaped_values_to_original_source() {
+        let source = "<r>🚀<x value='A&amp;B'>C&#x26;D</x></r>";
+        let xml = PagedXml::new(source.into(), 4 * MAX_BYTES);
+        for (term, expected) in [("A&B", "A&amp;B"), ("C&D", "C&#x26;D"), ("&B", "&amp;B")] {
+            let options = FindOptions {
+                term: term.into(),
+                scope: Scope::Values,
+                case_sensitive: true,
+                regex: false,
+            };
+            let result = xml.find_from(&options, 0, || false, false).unwrap();
+            assert_eq!(result.matches.len(), 1);
+            let [start, end] = result.matches[0];
+            assert_eq!(&source[start..end], expected);
+            assert!(result.targets[0].is_some());
+        }
+    }
+
+    #[test]
+    fn xml_find_distinguishes_expanded_names() {
+        let source = "<r xmlns:x='urn:a' xmlns:y='urn:b'><x:item/><y:item x:code='3'/></r>";
+        let xml = PagedXml::new(source.into(), 4 * MAX_BYTES);
+        for (term, expected) in [("Q{urn:b}item", "y:item"), ("@Q{urn:a}code", "x:code")] {
+            let result = xml.find_from(&options(term), 0, || false, false).unwrap();
+            assert_eq!(result.matches.len(), 1);
+            let [start, end] = result.matches[0];
+            assert_eq!(&source[start..end], expected);
+        }
+    }
+
+    #[test]
+    fn find_context_preserves_raw_escapes_and_bounds_unicode_snippets() {
+        let source = r#"{"a/b~":["x\u0026y"]}"#;
+        let json = PagedJson::new(source.into());
+        let result = json.find(&options("&"), || false).unwrap();
+        let context = json.find_context(&FindContextRequest {
+            range: result.matches[0],
+            node: result.targets[0].as_ref().map(|target| target.node),
+        });
+        assert_eq!(context.path.as_deref(), Some("/a~1b~0/0"));
+        assert_eq!(context.matched, r"\u0026");
+
+        let wide = "🚀".repeat(200);
+        let cropped = FindContext::new(&wide, [52, wide.len()], None);
+        assert_eq!(cropped.before.len(), FIND_CONTEXT_RADIUS);
+        assert_eq!(cropped.matched.len(), FIND_CONTEXT_MATCH);
+        assert_eq!(cropped.after, "…");
+    }
+
     use super::*;
 
     fn options(term: &str) -> FindOptions {

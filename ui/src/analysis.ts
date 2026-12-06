@@ -1,25 +1,29 @@
 import { invoke } from '@tauri-apps/api/core';
 
-type Job = { run: () => Promise<void>; cancel: () => void };
+type Command = 'find_in_document' | 'query_records' | 'copy_records' | 'export_records';
+type Lane = 'find' | 'records';
+type Job = { lane: Lane; run: () => Promise<void>; cancel: () => void };
 let running: Job | undefined;
-let waiting: Job | undefined;
+const waiting: Job[] = [];
 let nextJob = Date.now() * 1024;
 
 function startNext() {
-  if (running || !waiting) return;
-  running = waiting;
-  waiting = undefined;
+  if (running) return;
+  running = waiting.shift();
+  if (!running) return;
   void running.run().finally(() => {
     running = undefined;
     startNext();
   });
 }
 
-export function analyze<T>(command: string, args: Record<string, unknown>) {
+export function analyze<T>(command: Command, args: Record<string, unknown>) {
   const job = nextJob += 2;
+  const lane = command === 'find_in_document' ? 'find' : 'records';
   let cancelled = false;
   let task: Job;
   const promise = new Promise<T | undefined>((resolve, reject) => { task = {
+    lane,
     async run() {
       try {
         const result = await invoke<T>(command, { ...args, job });
@@ -31,14 +35,15 @@ export function analyze<T>(command: string, args: Record<string, unknown>) {
     cancel() {
       if (cancelled) return;
       cancelled = true;
-      if (waiting === task) waiting = undefined;
+      const pending = waiting.indexOf(task);
+      if (pending !== -1) waiting.splice(pending, 1);
       if (running === task) void invoke('cancel_analysis', { job }).catch(() => {});
       resolve(undefined);
     },
   }; });
-  waiting?.cancel();
-  running?.cancel();
-  waiting = task!;
+  waiting.find((queued) => queued.lane === lane)?.cancel();
+  if (running?.lane === lane) running.cancel();
+  waiting.push(task!);
   startNext();
   return { job, promise, cancel: task!.cancel };
 }

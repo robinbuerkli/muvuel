@@ -3,25 +3,34 @@
   import { invoke } from '@tauri-apps/api/core';
   import type { Command } from './commands';
   import type { FindTarget } from './Find.svelte';
-
+  import type { PayloadFormat } from './payload';
+  import type { Breadcrumb } from './tree';
+  import Workbench from './Workbench.svelte';
+  import Breadcrumbs from './Breadcrumbs.svelte';
   import { sourcePieces, visibleFolds, type SourceFold, type SourceGroup, type SourceContainer, type SourcePage as Source, type SourcePiece } from './source-page';
 
   import { RowWindow } from './row-window.svelte';
 
-  type Row = { id: number; label: string; kind: string; preview: string; children: number; start: number; end: number; duplicate: boolean };
+  type Row = { id: number; label: string; kind: string; preview: string; children: number; start: number; end: number; duplicate: boolean; path?: string; records?: number | null };
   type Page = { scope: Row; parent: number | null; parentOffset: number; offset: number; rows: Row[] };
   type Diagnostic = { message: string; offset: number };
-  let { id, bytes, view, scope, offset, position, end, match, formatted, diskOnly, sourceJump, storedFolds, ready, browse, jump, records, resume, remember }: {
+  let { id, bytes, format, view, scope, offset, position, end, match, formatted, diskOnly, diskStructure, sourceJump, storedFolds, ready, browse, jump, records, resume, remember,
+    selectedNode, share = $bindable(), commit }: {
     id: number;
     bytes: number;
+    format: PayloadFormat;
     view: 'source' | 'split' | 'tree';
     scope: number;
+    selectedNode: number | null;
+    share: number;
+    commit: () => void;
     offset: number;
     position: number;
     end?: number;
     match?: FindTarget;
     formatted: boolean;
     diskOnly: boolean;
+    diskStructure: boolean;
     sourceJump: number;
     storedFolds: { raw: SourceFold[]; preview: SourceFold[] };
     ready: (id: number) => Promise<void>;
@@ -67,11 +76,15 @@
   const showStructure = $derived(view !== 'source');
   const sourceEnd = $derived(chunks.at(-1)?.end ?? source?.end ?? 0);
   const findOffset = $derived(match?.scope === scope ? match.offset : undefined);
-  const recordTarget = $derived(match?.records ?? (page?.scope.kind === 'array' ? scope : undefined));
-  const sourceUnavailable = () => showSource && source && sourcePosition === position && !sourceError ? undefined : 'Open the JSON pane and wait for its page.';
+  let breadcrumb = $state.raw<{ node: number; items: Breadcrumb[] }>();
+  const selection = $derived(selectedNode ?? scope);
+  const breadcrumbs = $derived(breadcrumb?.node === selection ? breadcrumb.items : []);
+  const recordTarget = $derived(diskStructure ? undefined :
+    match?.records ?? page?.scope.records ?? (page?.scope.kind === 'array' ? scope : undefined));
+  const sourceUnavailable = () => showSource && source && sourcePosition === position && !sourceError ? undefined : 'Open the Source pane and wait for its page.';
   const branchUnavailable = () => showStructure && page && !paging && !treeError ? undefined : 'Open Structure and wait for its page.';
-  const previousSourceUnavailable = () => sourceUnavailable() ?? (!sourceViewport?.scrollTop && chunks[0]?.previous == null ? 'Already at the beginning of JSON.' : undefined);
-  const nextSourceUnavailable = () => sourceUnavailable() ?? (chunks.at(-1)?.next == null && atSourceEnd() ? 'Already at the end of JSON.' : undefined);
+  const previousSourceUnavailable = () => sourceUnavailable() ?? (!sourceViewport?.scrollTop && chunks[0]?.previous == null ? 'Already at the beginning of the source.' : undefined);
+  const nextSourceUnavailable = () => sourceUnavailable() ?? (chunks.at(-1)?.next == null && atSourceEnd() ? 'Already at the end of the source.' : undefined);
   const previousBranchUnavailable = () => branchUnavailable() ?? (structure?.scrollTop ? undefined : 'Already at the first row.');
   const nextBranchUnavailable = () => branchUnavailable() ?? (rows.after === 0 ? 'Already at the last rows.' : undefined);
   const parentUnavailable = () => branchUnavailable() ?? (page?.parent == null ? 'This branch has no parent.' : undefined);
@@ -136,6 +149,16 @@
   function previousBranch() { if (!previousBranchUnavailable()) structure?.scrollBy(0, -structureHeight); }
   function nextBranch() { if (!nextBranchUnavailable()) structure?.scrollBy(0, structureHeight); }
   function goToParent() { if (!parentUnavailable() && page?.parent != null) browse(page.parent, page.parentOffset); }
+  async function goToAncestor(item: Breadcrumb, child: Breadcrumb) {
+    if (!structure || !page || branchUnavailable()) return;
+    if (item.id === scope) {
+      rows.seek(structure, child.position, page.scope.children);
+      refreshRows();
+      showBranch();
+    } else browse(item.id, child.position);
+    await tick();
+    structure?.focus({ preventScroll: true });
+  }
   function scrollToJump() {
     if (marker?.classList.contains('range')) jumpStart?.scrollIntoView({ block: 'center' });
     else marker?.scrollIntoView({ block: 'nearest' });
@@ -164,6 +187,13 @@
     if (!selection?.rangeCount || selection.isCollapsed || !sourceViewport?.contains(selection.anchorNode)
       || !sourceViewport.contains(selection.focusNode)) return;
     const fragment = selection.getRangeAt(0).cloneContents();
+    const insertions = fragment.querySelectorAll('[data-preview-gap]');
+    if (insertions.length && event.clipboardData) {
+      insertions.forEach(node => node.remove());
+      event.clipboardData.setData('text/plain', fragment.textContent ?? '');
+      event.preventDefault();
+      return;
+    }
     const placeholders = [...fragment.querySelectorAll<HTMLElement>('[data-source-fold]')];
     if (!placeholders.length) return;
     const ranges = placeholders.map(node => collapsed.find(([open]) => open === Number(node.dataset.sourceFold)));
@@ -181,12 +211,12 @@
   }
 
   const commands: Command[] = [
-    { id: 'previous-source-page', label: 'Scroll JSON Up', aliases: ['previous source page', 'previous json page'], disabled: previousSourceUnavailable, run: () => scrollSource(-1) },
-    { id: 'next-source-page', label: 'Scroll JSON Down', aliases: ['next source page', 'next json page'], disabled: nextSourceUnavailable, run: () => scrollSource(1) },
+    { id: 'previous-source-page', label: 'Scroll Source Up', aliases: ['previous source page', 'previous json page'], disabled: previousSourceUnavailable, run: () => scrollSource(-1) },
+    { id: 'next-source-page', label: 'Scroll Source Down', aliases: ['next source page', 'next json page'], disabled: nextSourceUnavailable, run: () => scrollSource(1) },
     { id: 'previous-structure-page', label: 'Scroll Structure Up', aliases: ['previous structure page'], disabled: previousBranchUnavailable, run: previousBranch },
     { id: 'next-structure-page', label: 'Scroll Structure Down', aliases: ['next structure page'], disabled: nextBranchUnavailable, run: nextBranch },
     { id: 'structure-parent', label: 'Go to Parent Branch', disabled: parentUnavailable, run: goToParent },
-    { id: 'source-branch', label: 'Show Current Branch in JSON', aliases: ['jump to source', 'show current branch in source'], disabled: branchUnavailable, run: showBranch },
+    { id: 'source-branch', label: 'Show Current Branch in Source', aliases: ['jump to source', 'show current branch in JSON'], disabled: branchUnavailable, run: showBranch },
     { id: 'source-diagnostic', label: 'Show Read-Only Diagnostic', aliases: ['parse error'], disabled: () => diagnostic ? undefined : 'No read-only diagnostic.', run: showDiagnostic },
     { id: 'structure-row', label: 'Go to Row…', disabled: () => branchUnavailable() ?? (rowInput ? undefined : 'This branch has no rows.'), run: () => rowInput?.focus() },
   ];
@@ -222,6 +252,18 @@
 
   $effect(() => {
     if (structure && structureHeight > 0 && !paging) untrack(refreshRows);
+  });
+
+  $effect(() => {
+    if (!loaded || !showStructure) return;
+    const node = selection;
+    let current = true;
+    void invoke<Breadcrumb[]>('large_breadcrumbs', { id, node }).then(items => {
+      if (current) breadcrumb = { node, items };
+    }).catch(() => {
+      if (current) breadcrumb = undefined;
+    });
+    return () => { current = false; };
   });
 
   onMount(() => {
@@ -319,7 +361,7 @@
   <span class="source-gutter" aria-hidden={containers.length ? undefined : 'true'}>{#if number !== undefined}<span class="source-line-number" aria-hidden="true" data-line={number}></span>{/if}{#each containers as container, index (container.start)}{@const folded = collapsedStarts.has(container.start)}<button type="button" class="source-fold-toggle" class:secondary-fold={index > 0} data-fold-button={container.start} aria-label={folded ? 'Expand JSON block' : 'Collapse JSON block'} aria-expanded={!folded} onclick={() => toggleFold(container)}></button>{/each}</span>
 {/snippet}
 
-{#snippet codePieces(pieces: SourcePiece[])}{#each pieces as piece}{#if piece.type === 'gutter'}{@render gutter(piece.number, piece.containers)}{:else if piece.type === 'placeholder'}<span class="source-placeholder" data-source-fold={piece.open} aria-label="Folded JSON block">…</span>{:else if piece.syntax}<span class={'json-' + piece.syntax}>{piece.text}</span>{:else}{piece.text}{/if}{/each}{/snippet}
+{#snippet codePieces(pieces: SourcePiece[])}{#each pieces as piece}{#if piece.type === 'gutter'}{@render gutter(piece.number, piece.containers)}{:else if piece.type === 'placeholder'}<span class="source-placeholder" data-source-fold={piece.open} aria-label="Folded JSON block">…</span>{:else if piece.inserted}<span data-preview-gap>{piece.text}</span>{:else if piece.syntax}<span class={'json-' + piece.syntax}>{piece.text}</span>{:else}{piece.text}{/if}{/each}{/snippet}
 
 {#snippet chunkText(chunk: Source, groups: SourceGroup[])}
   {#each groups as group}
@@ -333,23 +375,24 @@
   {/each}
 {/snippet}
 
-<main class="workbench" class:split={view === 'split' && loaded}>
+<Workbench split={view === 'split' && loaded && !failure} bind:share {commit}>
+{#snippet children(divider)}
   {#if failure}
     <div class="empty" role="alert">{failure}</div>
   {:else if !loaded}
-    <div class="empty" role="status"><span class="busy">Indexing JSON…</span></div>
+    <div class="empty" role="status"><span class="busy">Reading document…</span></div>
   {:else}
     {#if showSource}
-      <section class="pane source-pane" aria-label="Read-only JSON" tabindex="-1">
+      <section id="workbench-source" class="pane source-pane" aria-label="Read-only Source" tabindex="-1">
         <div class="pane-head">
-          <h2>JSON</h2>
+          <h2>Source</h2>
           {#if copyError}<span role="alert">{copyError}</span>{/if}
           {#if source}<span>
             {#if end !== undefined && end > sourceEnd && sourcePosition === position}Selection continues · {/if}
             Bytes {((chunks[0]?.start ?? source.start) + 1).toLocaleString()}–{sourceEnd.toLocaleString()} of {bytes.toLocaleString()}
           </span>{/if}
-          {#if diskOnly}
-            <form class="page-step" aria-label="JSON byte navigation" onsubmit={goToByte}>
+          {#if diskOnly || diskStructure}
+            <form class="page-step" aria-label="Source byte navigation" onsubmit={goToByte}>
               <input type="number" name="byte" min="1" max={bytes} placeholder="Go to byte" aria-label="Byte number" required />
             </form>
           {/if}
@@ -357,8 +400,8 @@
         {#if sourceError}
           <div class="empty" role="alert">{sourceError}</div>
         {:else if source}
-          <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to scroll the JSON viewport.) -->
-          <div class="large-source virtual-scroll" role="region" aria-label="JSON text" tabindex="0" bind:this={sourceViewport} onwheel={(event) => void fillSource(Math.sign(event.deltaY))} onscroll={sourceScrolled} oncopy={copySource}>
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to scroll the Source viewport.) -->
+          <div class="large-source virtual-scroll" role="region" aria-label="Source text" tabindex="0" bind:this={sourceViewport} onwheel={(event) => void fillSource(Math.sign(event.deltaY))} onscroll={sourceScrolled} oncopy={copySource}>
             <pre><code>{#each rendered as { chunk, groups } (chunk.start)}<span class="chunk-start" data-byte={chunk.start} aria-hidden="true"></span>{#key chunk}{@render chunkText(chunk, groups)}{/key}{/each}</code></pre>
           </div>
         {:else}
@@ -367,6 +410,7 @@
       </section>
     {/if}
 
+    {@render divider()}
     {#if showStructure}
       <section class="pane structure-pane" aria-label="Read-only structure" tabindex="-1">
         <div class="pane-head">
@@ -378,15 +422,15 @@
         {:else if diagnostic}
           <div class="empty" role="alert">
             <p>{diagnostic.message}</p>
-            <button type="button" onclick={showDiagnostic}>Show in JSON</button>
+            <button type="button" onclick={showDiagnostic}>Show in Source</button>
           </div>
         {:else if page}
           <nav class="page-nav" aria-label="Current branch">
             {#if page.parent !== null}
               <button type="button" disabled={Boolean(parentUnavailable())} onclick={goToParent}>Parent</button>
             {/if}
-            <button type="button" class="branch-name" class:matched={match?.node === page.scope.id || isShown(page.scope)}
-              title={`Show ${page.scope.label || 'empty key'} in JSON`} disabled={Boolean(branchUnavailable())} onclick={showBranch}>
+            <button type="button" class="branch-name" aria-label={format === 'xml' ? page.scope.path : undefined} class:matched={selectedNode === page.scope.id || match?.node === page.scope.id || isShown(page.scope)}
+              title={format === 'xml' ? page.scope.path : `Show ${page.scope.label || 'empty key'} in Source`} disabled={Boolean(branchUnavailable())} onclick={showBranch}>
               {page.scope.label || '""'}
             </button>
             {#if recordTarget !== undefined}
@@ -398,6 +442,7 @@
               </button>
             {/if}
           </nav>
+          <Breadcrumbs items={breadcrumbs} {format} navigate={goToAncestor} />
           <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to scroll the Structure viewport.) -->
           <div role="region" aria-label="Structure rows" bind:this={structure} bind:clientHeight={structureHeight} class="tree-scroll virtual-scroll"
             aria-busy={paging} tabindex="0" onscroll={() => { if (!paging) { refreshRows(); remember('scrollRow', rows.top); } }}>
@@ -407,7 +452,7 @@
                 <div aria-hidden="true" style:height={rows.before + 'px'}></div>
                 {#each rows.rows as row, i (rows.first + i)}
                   {#if row}
-                  {@const marked = match?.node === row.id || isShown(row)}
+                  {@const marked = selectedNode === row.id || match?.node === row.id || isShown(row)}
                   {@const label = row.label || 'empty key'}
                   <div class="large-row" class:matched={marked} data-node={row.id} aria-current={marked ? 'true' : undefined}>
                     {#if row.children > 0}
@@ -416,13 +461,13 @@
                     {:else}
                       <span class="leaf" aria-hidden="true">·</span>
                     {/if}
-                    <button type="button" class="row-reveal" title={`Show ${label} in JSON`} disabled={paging} onclick={() => showRow(row)}>
+                    <button type="button" class="row-reveal" title={row.path ?? `Show ${label} in Source`} disabled={paging} onclick={() => showRow(row)}>
                       <span class="node-label">{row.label || '""'}</span>
                       <span class={`node-value ${row.kind}`}>{row.preview}</span>
                       {#if row.duplicate}<span class="duplicate">duplicate</span>{/if}
                     </button>
-                    {#if row.kind === 'array'}
-                      <button type="button" class="icon-button" aria-label={`Open records table for ${label}`} title={`Open records table for ${label}`} onclick={() => records(row.id)}>
+                    {#if !diskStructure && (row.kind === 'array' || row.records != null)}
+                      <button type="button" class="icon-button" aria-label={`Open records table for ${label}`} title={`Open records table for ${label}`} onclick={() => records(row.records ?? row.id)}>
                         <span class="table-icon" aria-hidden="true"></span>
                       </button>
                     {/if}
@@ -447,7 +492,8 @@
       </section>
     {/if}
   {/if}
-</main>
+{/snippet}
+</Workbench>
 
 <style>
   .large-source { flex: 1; min-height: 0; margin: 0; padding: 12px 16px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.72 var(--mono); cursor: text; -webkit-user-select: text; user-select: text; }
@@ -459,7 +505,7 @@
   .source-gutter .secondary-fold:focus { opacity: 1; background: var(--source); }
   .source-placeholder { color: var(--muted); padding: 0 .2em; }
   .chunk-start { display: inline-block; width: 0; }
-  mark { background: var(--highlight); color: inherit; }
+  mark { background: var(--source-match); color: inherit; }
   mark.range { box-shadow: inset 0 -1px var(--accent); }
   .jump-start { display: inline-block; width: 0; height: 1em; vertical-align: text-bottom; }
   .large-source :global(.json-key) { color: var(--key); }

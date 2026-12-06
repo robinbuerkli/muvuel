@@ -3,13 +3,44 @@ export interface Node {
   next: number;
   depth: number;
   label: string;
-  kind: 'object' | 'array' | 'string' | 'number' | 'boolean' | 'null';
+  kind: 'object' | 'array' | 'string' | 'number' | 'boolean' | 'null' | 'document' | 'element' | 'attribute' | 'text' | 'cdata' | 'comment' | 'instruction';
   preview: string;
   children: number;
   entryStart: number;
   start: number;
   end: number;
   duplicate: boolean;
+  path?: string;
+  records?: number;
+}
+
+export interface Breadcrumb {
+  id: number;
+  label: string;
+  position: number;
+  duplicate: boolean;
+}
+
+function pointerSegment(label: string) {
+  return label.replaceAll('~', '~0').replaceAll('/', '~1');
+}
+
+export function draftBreadcrumbs(nodes: readonly Node[], index: number, format: 'json' | 'xml'): Breadcrumb[] {
+  const items: Breadcrumb[] = [];
+  for (let id: number | null = index; id !== null; id = nodes[id].parent) {
+    const node: Node = nodes[id];
+    items.push({ id, label: node.parent === null ? '' : format === 'xml' ? node.path ?? node.label : pointerSegment(node.label),
+      position: 0, duplicate: node.duplicate });
+  }
+  return items.reverse();
+}
+
+export function xmlPath(nodes: readonly Node[], index: number): string {
+  const parts: string[] = [];
+  for (let node = nodes[index]; node.parent !== null; node = nodes[node.parent]) {
+    if (node.path) parts.push(node.path);
+  }
+  return '/' + parts.reverse().join('/');
 }
 
 export function visibleRows(nodes: readonly Node[], expanded: readonly number[]): number[] {
@@ -22,11 +53,11 @@ export function visibleRows(nodes: readonly Node[], expanded: readonly number[])
   return rows;
 }
 
-export function pointer(nodes: readonly Node[], index: number): string | null {
+export function pointer(nodes: readonly Node[], index: number, allowDuplicate = false): string | null {
   const parts: string[] = [];
   for (let node = nodes[index]; node.parent !== null; node = nodes[node.parent]) {
-    if (node.duplicate) return null;
-    parts.push(node.label.replaceAll('~', '~0').replaceAll('/', '~1'));
+    if (node.duplicate && !allowDuplicate) return null;
+    parts.push(pointerSegment(node.label));
   }
   return parts.reverse().map((part) => `/${part}`).join('');
 }

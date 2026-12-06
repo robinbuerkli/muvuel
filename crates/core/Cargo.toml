@@ -8,5 +8,11 @@ rust-version.workspace = true
 [dependencies]
 jsonc-parser = "0.34"
 memchr = "2"
+proj4rs = { version = "=0.3.1", default-features = false }
+quick-xml = "0.42"
 regex = "1"
 serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

@@ -2,6 +2,8 @@
   import { onMount } from 'svelte';
   import { defaultKeymap, history, historyKeymap, isolateHistory, redo, redoDepth, undo, undoDepth } from '@codemirror/commands';
   import { jsonLanguage } from '@codemirror/lang-json';
+  import { xml } from '@codemirror/lang-xml';
+  import type { PayloadFormat } from './payload';
   import { foldEffect, foldedRanges, foldGutter, foldInside, foldNodeProp, HighlightStyle, syntaxHighlighting, syntaxTree, unfoldEffect } from '@codemirror/language';
   import { EditorState } from '@codemirror/state';
   import { drawSelection, EditorView, highlightActiveLine, keymap, lineNumbers } from '@codemirror/view';
@@ -23,14 +25,21 @@
 
   const colors = HighlightStyle.define([
     { tag: tags.propertyName, color: 'var(--key)' },
+    { tag: [tags.tagName, tags.attributeName], color: 'var(--key)' },
+    { tag: [tags.attributeValue, tags.character], color: 'var(--string)' },
+    { tag: tags.comment, color: 'var(--muted)' },
     { tag: tags.string, color: 'var(--string)' },
     { tag: tags.number, color: 'var(--number)' },
     { tag: [tags.bool, tags.null], color: 'var(--literal)' },
     { tag: tags.punctuation, color: 'var(--muted)' },
   ]);
 
-  let { source, cursor, onEdit, canEdit, onMove, maxBytes, folds, onFolds }: {
+  let { source, cursor, format = 'json', hidden = false, readOnly = false, copyText, onEdit, canEdit, onMove, maxBytes, folds, onFolds }: {
     source: string;
+    format?: PayloadFormat;
+    hidden?: boolean;
+    readOnly?: boolean;
+    copyText?: (start: number, end: number) => string;
     cursor: number;
     onEdit: (source: string) => void;
     canEdit: (source: string) => boolean;
@@ -46,6 +55,15 @@
   let canRedo = $state(false);
   let originalLines = '';
   let crlfOffsets: number[] = [];
+
+  function rawOffset(offset: number) {
+    let raw = offset;
+    for (const match of source.matchAll(/\r\n/g)) {
+      if (match.index >= raw) break;
+      raw++;
+    }
+    return raw;
+  }
 
   function foldsIn(state: EditorState, from: number, to: number) {
     const ranges: Fold[] = [];
@@ -133,8 +151,15 @@
         doc: source,
         selection: { anchor: Math.min(cursor, source.length) },
         extensions: [
-          lineNumbers(), highlightActiveLine(), drawSelection(), history(), language,
-          foldGutter({ markerDOM(open) {
+          lineNumbers(), highlightActiveLine(), drawSelection(), history(), format === 'xml' ? xml() : language,
+          EditorState.readOnly.of(readOnly),
+          EditorView.domEventHandlers({ copy(event, view) {
+            const { from, to } = view.state.selection.main;
+            if (!copyText || from === to || !event.clipboardData) return false;
+            event.clipboardData.setData('text/plain', copyText(rawOffset(from), rawOffset(to)));
+            return true;
+          } }),
+          format === 'json' ? foldGutter({ markerDOM(open) {
             const button = document.createElement('button');
             button.type = 'button';
             button.className = 'editor-fold source-fold-toggle';
@@ -142,10 +167,10 @@
             button.setAttribute('aria-expanded', String(open));
             button.addEventListener('click', () => editor?.focus());
             return button;
-          } }),
+          } }) : [],
           syntaxHighlighting(colors),
-          keymap.of([{ key: 'Ctrl-Shift-[', mac: 'Cmd-Alt-[', run: toggleFold }, ...defaultKeymap, ...historyKeymap]),
-          EditorView.contentAttributes.of({ 'aria-label': 'JSON editor', spellcheck: 'false' }),
+          keymap.of([...(format === 'json' ? [{ key: 'Ctrl-Shift-[', mac: 'Cmd-Alt-[', run: toggleFold }] : []), ...defaultKeymap, ...historyKeymap]),
+          EditorView.contentAttributes.of({ 'aria-label': 'Source editor', spellcheck: 'false' }),
           EditorState.transactionFilter.of((transaction) =>
             transaction.docChanged && transaction.newDoc.length > maxBytes / 3 && !canEdit(transaction.newDoc.toString())
               ? [] : transaction),
@@ -183,7 +208,7 @@
   });
 </script>
 
-<div class="source-editor" bind:this={host}></div>
+<div class="source-editor" {hidden} bind:this={host}></div>
 
 <style>
   .source-editor :global(.cm-foldPlaceholder) { color: var(--muted); background: var(--source); border-color: var(--edge); }

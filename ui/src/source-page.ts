@@ -13,12 +13,13 @@ export type SourcePage = {
   continues_line: boolean;
   containers: SourceContainer[];
   hidden: { from: number; to: number; placeholder: number | null }[];
+  insertions?: [number, number][];
 };
 
 export type SourcePiece =
   | { type: 'gutter'; number?: number; containers: SourceContainer[] }
   | { type: 'placeholder'; open: number }
-  | { type: 'text'; text: string; syntax?: string; highlight: boolean; anchor: boolean };
+  | { type: 'text'; text: string; syntax?: string; highlight: boolean; anchor: boolean; inserted?: boolean };
 
 export type SourceGroup = { highlight: boolean; anchor: boolean; pieces: SourcePiece[] };
 
@@ -38,6 +39,7 @@ export function sourcePieces(page: SourcePage, first: boolean, selected: boolean
   let containerIndex = 0;
   let hiddenIndex = 0;
   let tokenIndex = 0;
+  let insertionIndex = 0;
   let newline = text.indexOf('\n');
   let prefix = true;
   let showNumber = first || !page.continues_line;
@@ -76,10 +78,13 @@ export function sourcePieces(page: SourcePage, first: boolean, selected: boolean
     while (tokenIndex < tokens.length && tokens[tokenIndex][1] <= pos) tokenIndex++;
     const token = tokens[tokenIndex];
     const syntax = token && token[0] <= pos ? token[2] : undefined;
+    while (page.insertions?.[insertionIndex] && page.insertions[insertionIndex][1] <= pos) insertionIndex++;
+    const insertion = page.insertions?.[insertionIndex];
+    const inserted = Boolean(insertion && insertion[0] <= pos);
     const next = Math.min(text.length, newline < 0 ? Infinity : newline + 1, skip?.from ?? Infinity,
-      token ? (syntax ? token[1] : token[0]) : Infinity,
+      token ? (syntax ? token[1] : token[0]) : Infinity, insertion ? insertion[inserted ? 1 : 0] : Infinity,
       start > pos ? start : Infinity, end > pos ? end : Infinity);
-    pieces.push({ type: 'text', text: text.slice(pos, next), syntax, highlight: pos >= start && pos < end && start >= 0, anchor: selected && pos === start });
+    pieces.push({ type: 'text', text: text.slice(pos, next), syntax, highlight: pos >= start && pos < end && start >= 0, anchor: selected && pos === start, inserted });
     pos = next;
     if (pos === newline + 1) {
       line++;

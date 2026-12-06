@@ -24,6 +24,10 @@ struct Tab {
     id: u32,
     title: String,
     source: String,
+    #[serde(default)]
+    format: muvuel_core::PayloadFormat,
+    #[serde(default)]
+    format_explicit: bool,
     view: View,
     expanded: Vec<usize>,
     selected: Option<usize>,
@@ -43,6 +47,8 @@ struct Tab {
     find: Option<muvuel_core::FindOptions>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     table: Option<TableState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    map: Option<crate::coordinate_map::MapSettings>,
 }
 
 #[derive(Deserialize, Serialize)]

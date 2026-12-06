@@ -4,13 +4,26 @@ use jsonc_parser::{Scanner, ScannerOptions, tokens::Token};
 use serde::Serialize;
 use std::{collections::HashMap, mem::size_of, sync::OnceLock};
 
+mod coordinate_map;
 mod decimal;
+mod disk;
 mod find;
+mod map_crs;
 mod records;
-pub use find::{FindOptions, FindResult, find_draft, find_draft_from, find_text};
-pub use records::{RecordPage, RecordResult, TableQuery};
+mod xml;
+pub use coordinate_map::{CoordinateMap, MapAvailability, MapMapping};
+pub use disk::DiskJson;
+pub use find::{
+    FIND_CONTEXT_MATCH, FIND_CONTEXT_RADIUS, FindContext, FindContextRequest, FindOptions,
+    FindResult, find_draft, find_draft_from, find_text,
+};
+pub use map_crs::MapCrs;
+pub use records::{RecordPage, RecordResult, TableQuery, XmlRecordResult};
+pub use xml::{PagedXml, PayloadFormat, inspect_xml};
 
 const PAGE_ROWS: usize = 200;
+const INDEX_BUDGET_EXCEEDED: &str =
+    "Structure exceeds the available index budget. JSON text is still available.";
 pub const PAGE_BYTES: usize = 8 * 1024;
 
 pub struct PagedJson {
@@ -77,15 +90,27 @@ pub struct Page {
 }
 
 #[derive(Serialize)]
+pub struct Breadcrumb {
+    id: u32,
+    label: String,
+    position: usize,
+    duplicate: bool,
+}
+
+#[derive(Serialize)]
 struct Row {
     id: u32,
     label: String,
-    kind: Kind,
+    kind: &'static str,
     preview: String,
     children: u32,
-    start: u32,
-    end: u32,
+    start: usize,
+    end: usize,
     duplicate: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    records: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -102,6 +127,8 @@ pub struct SourcePage {
     continues_line: bool,
     containers: Vec<SourceContainer>,
     hidden: Vec<HiddenSource>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    insertions: Vec<(usize, usize)>,
 }
 
 #[derive(Serialize)]
@@ -150,6 +177,7 @@ impl SourcePage {
             continues_line: line.1,
             containers: Vec::new(),
             hidden: Vec::new(),
+            insertions: Vec::new(),
         }
     }
 }
@@ -187,6 +215,12 @@ impl PagedJson {
             layout: OnceLock::new(),
             lines,
         }
+    }
+
+    pub fn exceeded_budget(&self) -> bool {
+        self.index
+            .as_ref()
+            .is_err_and(|error| error.message == INDEX_BUDGET_EXCEEDED)
     }
 
     pub fn retained_bytes(&self) -> usize {
@@ -339,6 +373,32 @@ impl PagedJson {
 
     pub fn source_page(&self, position: usize) -> SourcePage {
         self.source_range(position, None)
+    }
+
+    pub fn breadcrumbs(&self, mut node: u32) -> Vec<Breadcrumb> {
+        let Ok(index) = &self.index else {
+            return Vec::new();
+        };
+        let mut items = Vec::new();
+        while let Some(entry) = index.entries.get(node as usize) {
+            let label = if entry.parent == u32::MAX {
+                String::new()
+            } else {
+                index
+                    .label(node, &self.source)
+                    .replace('~', "~0")
+                    .replace('/', "~1")
+            };
+            items.push(Breadcrumb {
+                id: node,
+                label,
+                position: entry.position as usize,
+                duplicate: entry.duplicate,
+            });
+            node = entry.parent;
+        }
+        items.reverse();
+        items
     }
 
     pub fn source_range(&self, position: usize, highlight_end: Option<usize>) -> SourcePage {
@@ -549,8 +609,9 @@ impl Index {
 
     fn build(source: &str, max_nodes: usize) -> Result<Self, Diagnostic> {
         validate_whitespace(source, false)?;
+        let scanner_source = source.strip_prefix('\u{feff}').unwrap_or(source);
         let scanner = Scanner::new(
-            source,
+            scanner_source,
             &ScannerOptions {
                 allow_single_quoted_strings: false,
                 allow_hexadecimal_numbers: false,
@@ -562,6 +623,7 @@ impl Index {
         );
         let mut parser = Parser {
             scanner,
+            offset: source.len() - scanner_source.len(),
             max_nodes,
             index: Self::default(),
         };
@@ -586,10 +648,10 @@ impl Index {
         Ok(index)
     }
 
-    fn row(&self, id: u32, source: &str) -> Row {
+    fn label(&self, id: u32, source: &str) -> String {
         let entry = self.entries[id as usize];
         let (key_start, key_end) = (entry.key.0 as usize, entry.key.1 as usize);
-        let label = match (entry.parent, key_end) {
+        match (entry.parent, key_end) {
             (u32::MAX, _) => "root".into(),
             (_, 0) => entry.position.to_string(),
             (_, _) => {
@@ -602,7 +664,11 @@ impl Index {
                     preview(raw)
                 }
             }
-        };
+        }
+    }
+
+    fn row(&self, id: u32, source: &str) -> Row {
+        let entry = self.entries[id as usize];
         let children = entry.children.1;
         let preview = match entry.kind {
             Kind::Object => format!("{{{children}}}"),
@@ -611,19 +677,29 @@ impl Index {
         };
         Row {
             id,
-            label,
-            kind: entry.kind,
+            label: self.label(id, source),
+            kind: match entry.kind {
+                Kind::Object => "object",
+                Kind::Array => "array",
+                Kind::String => "string",
+                Kind::Number => "number",
+                Kind::Boolean => "boolean",
+                Kind::Null => "null",
+            },
             preview,
             children,
-            start: entry.entry_start(),
-            end: entry.end,
+            start: entry.entry_start() as usize,
+            end: entry.end as usize,
             duplicate: entry.duplicate,
+            path: None,
+            records: None,
         }
     }
 }
 
 struct Parser<'a> {
     scanner: Scanner<'a>,
+    offset: usize,
     max_nodes: usize,
     index: Index,
 }
@@ -632,21 +708,21 @@ impl<'a> Parser<'a> {
     fn error(&self, message: &str) -> Diagnostic {
         Diagnostic {
             message: message.into(),
-            offset: self.scanner.token_start(),
+            offset: self.offset + self.scanner.token_start(),
         }
     }
 
     fn next(&mut self) -> Result<Option<Token<'a>>, Diagnostic> {
         self.scanner.scan().map_err(|error| Diagnostic {
-            offset: error.range().start,
+            offset: self.offset + error.range().start,
             message: error.to_string(),
         })
     }
 
     fn span(&self) -> (u32, u32) {
         (
-            self.scanner.token_start() as u32,
-            self.scanner.token_end() as u32,
+            (self.offset + self.scanner.token_start()) as u32,
+            (self.offset + self.scanner.token_end()) as u32,
         )
     }
 
@@ -659,9 +735,7 @@ impl<'a> Parser<'a> {
         depth: usize,
     ) -> Result<u32, Diagnostic> {
         if self.index.entries.len() == self.max_nodes {
-            return Err(self.error(
-                "Structure exceeds the available index budget. JSON text is still available.",
-            ));
+            return Err(self.error(INDEX_BUDGET_EXCEEDED));
         }
         if depth > 512 {
             return Err(self.error("Maximum JSON nesting depth exceeded."));
@@ -764,6 +838,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn breadcrumbs_keep_duplicate_ancestors_and_child_positions() {
+        let document = PagedJson::new(r#"{"a/b~":[{"x":1},{"x":2}],"a/b~":0}"#.into());
+        let root = document.page(0, 0).unwrap();
+        let array = document.page(root.rows[0].id, 0).unwrap();
+        let object = document.page(array.rows[1].id, 0).unwrap();
+        let crumbs = document.breadcrumbs(object.rows[0].id);
+        assert_eq!(
+            crumbs
+                .iter()
+                .map(|crumb| crumb.label.as_str())
+                .collect::<Vec<_>>(),
+            ["", "a~1b~0", "1", "x"]
+        );
+        assert!(crumbs[1].duplicate);
+        assert_eq!(crumbs[2].position, 1);
+        assert_eq!(crumbs[2].id, array.rows[1].id);
+    }
+
+    #[test]
     fn token_index_keeps_strict_grammar_and_enforces_its_budget() {
         for invalid in [
             "[1,]",
@@ -838,11 +931,8 @@ mod tests {
         let document = PagedJson::new(source.clone());
         let page = document.page(0, 0).unwrap();
         let name = &page.rows[0];
-        assert_eq!(
-            &source[name.start as usize..name.start as usize + 7],
-            r#""name":"#
-        );
-        let first = document.source_range(name.start as usize, Some(name.end as usize));
+        assert_eq!(&source[name.start..name.start + 7], r#""name":"#);
+        let first = document.source_range(name.start, Some(name.end));
         assert_eq!(first.anchor, 1);
         assert_eq!(first.highlight_end, Some(first.text.encode_utf16().count()));
         assert_eq!(first.tokens, [(1, 7, "key"), (8, PAGE_BYTES + 1, "string")]);
@@ -895,6 +985,7 @@ mod tests {
             r#""n": 1.2300e+2"#
         );
     }
+
     #[test]
     fn source_folds_skip_pages_and_preserve_raw_and_formatted_lines() {
         let interior = format!("\r\n  \"value\": \"🚀{}\"\r\n", "x".repeat(3 * PAGE_BYTES));

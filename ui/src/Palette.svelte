@@ -18,13 +18,15 @@
   const results = $derived(opened ? rankCommands(picker?.pick?.() ?? commands, query, picker || privateContext() ? [] : recent) : []);
   const enabled = $derived(results.filter((entry) => !entry.reason));
   const selected = $derived(enabled.find((entry) => entry.command.id === selection) ?? enabled[0]);
+  const searchLabel = $derived(picker?.id === 'switch-tab' ? 'Search open tabs' : picker ? 'Search ' + picker.label.replace(/…$/u, '') : 'Search commands');
 
   export function isOpen() { return opened; }
 
-  export function open() {
+  export function open(command?: Command) {
     if (opened) return;
     invoker = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     target = context();
+    picker = command;
     opened = true;
     dialog.showModal();
     void tick().then(() => { if (opened) search?.focus(); });
@@ -109,16 +111,16 @@
 <dialog bind:this={dialog} aria-labelledby="palette-title" oncancel={cancel}>
   {#if opened}
     <div class="palette-head">
-      <h2 id="palette-title">{picker ? 'Switch tab' : 'Command palette'}</h2>
+      <h2 id="palette-title">{picker?.label ?? 'Command palette'}</h2>
       <button type="button" onclick={cancel}>{picker ? 'Back' : 'Close'}<kbd>Esc</kbd></button>
     </div>
-    <input bind:this={search} role="combobox" aria-label={picker ? 'Search open tabs' : 'Search commands'} aria-expanded="true"
+    <input bind:this={search} role="combobox" aria-label={searchLabel} aria-expanded="true"
       aria-controls="command-results" aria-autocomplete="list" aria-activedescendant={selected ? `command-${selected.command.id}` : undefined}
-      placeholder={picker ? 'Search open tabs' : 'Search commands'} autocomplete="off" spellcheck="false"
+      placeholder={searchLabel} autocomplete="off" spellcheck="false"
       value={query} oninput={searchFor}
       onkeydown={keydown} oncompositionstart={() => composing = true} oncompositionend={() => composing = false} />
     {#if message}<p class="message" role="status">{message}</p>{/if}
-    <div id="command-results" role="listbox" aria-label={picker ? 'Open tabs' : 'Commands'}>
+    <div id="command-results" role="listbox" aria-label={picker?.label ?? 'Commands'}>
       {#each results as { command, reason } (command.id)}
         <div role="option" id={`command-${command.id}`} aria-selected={selected?.command.id === command.id}
           aria-disabled={Boolean(reason)} tabindex="-1" onmousedown={(event) => event.preventDefault()}
@@ -128,7 +130,7 @@
         </div>
       {/each}
     </div>
-    {#if !results.length}<p class="message" role="status">{picker ? 'No matching tabs' : 'No matching commands'}</p>{/if}
+    {#if !results.length}<p class="message" role="status">{picker?.id === 'switch-tab' ? 'No matching tabs' : picker ? 'No matches' : 'No matching commands'}</p>{/if}
     <div class="palette-keys" aria-hidden="true"><span><kbd>↑</kbd> <kbd>↓</kbd> Navigate</span><span><kbd>↵</kbd> Select</span></div>
   {/if}
 </dialog>

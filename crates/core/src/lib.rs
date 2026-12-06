@@ -8,8 +8,10 @@ mod formatter;
 mod paged;
 pub use formatter::format_json;
 pub use paged::{
-    FindOptions, FindResult, PAGE_BYTES, Page, PagedJson, RecordPage, RecordResult, SourcePage,
-    TableQuery, find_draft, find_draft_from, find_text, newline_count,
+    Breadcrumb, CoordinateMap, DiskJson, FIND_CONTEXT_MATCH, FIND_CONTEXT_RADIUS, FindContext,
+    FindContextRequest, FindOptions, FindResult, MapAvailability, MapCrs, MapMapping, PAGE_BYTES,
+    Page, PagedJson, PagedXml, PayloadFormat, RecordPage, RecordResult, SourcePage, TableQuery,
+    XmlRecordResult, find_draft, find_draft_from, find_text, inspect_xml, newline_count,
 };
 
 pub const MAX_BYTES: usize = 1024 * 1024;
@@ -29,6 +31,10 @@ pub struct Node {
     pub start: usize,
     pub end: usize,
     pub duplicate: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub records: Option<u32>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -170,6 +176,8 @@ fn append(
         start,
         end: to_utf16(range.end),
         duplicate,
+        path: None,
+        records: None,
     });
 
     match value {

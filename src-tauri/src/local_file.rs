@@ -1,10 +1,11 @@
-use muvuel_core::{PAGE_BYTES, SourcePage, newline_count};
+use muvuel_core::{DiskJson, PAGE_BYTES, SourcePage, newline_count};
+use same_file::Handle;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
     io::{BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, OnceLock},
     time::SystemTime,
 };
 
@@ -17,15 +18,53 @@ pub(crate) struct FileReference {
 
 pub(crate) struct DiskSource {
     pub reference: FileReference,
+    identity: Handle,
     lines: Mutex<Vec<(usize, bool)>>,
+    pub json: OnceLock<DiskJson>,
 }
 
 impl DiskSource {
-    pub fn new(reference: FileReference) -> Self {
-        Self {
+    pub fn new(reference: FileReference, file: File) -> Result<Self, String> {
+        let identity =
+            Handle::from_file(file).map_err(|_| "Could not identify the source file.")?;
+        Ok(Self {
             reference,
+            identity,
             lines: Mutex::new(vec![(1, false)]),
+            json: OnceLock::new(),
+        })
+    }
+
+    pub fn reopen(&self) -> Result<File, String> {
+        let current = Handle::from_file(self.reference.reopen()?)
+            .map_err(|_| "Could not identify the source file.")?;
+        if current != self.identity {
+            return Err(
+                "The original file was replaced. Open it again to inspect its current contents."
+                    .into(),
+            );
         }
+        current
+            .as_file()
+            .try_clone()
+            .map_err(|_| "Could not read the source file.".into())
+    }
+
+    pub fn install_json(
+        &self,
+        json: DiskJson,
+        checkpoints: Vec<(usize, bool)>,
+    ) -> Result<(), String> {
+        let mut lines = self
+            .lines
+            .lock()
+            .map_err(|_| "Could not save the source line index.")?;
+        if lines.len() < checkpoints.len() {
+            *lines = checkpoints;
+        }
+        self.json
+            .set(json)
+            .map_err(|_| "Structure is already indexed.".into())
     }
 
     fn line_at(&self, file: &File, block: usize) -> Result<(usize, bool), String> {
@@ -90,7 +129,7 @@ impl FileReference {
         Ok(())
     }
 
-    pub fn read_all(&self, file: &mut File) -> Result<String, String> {
+    pub fn read_bytes(&self, file: &mut File) -> Result<Vec<u8>, String> {
         let mut bytes = Vec::with_capacity(self.bytes as usize);
         file.take(self.bytes + 1)
             .read_to_end(&mut bytes)
@@ -99,13 +138,18 @@ impl FileReference {
         if bytes.len() as u64 != self.bytes {
             return Err("The file changed while opening. Try again.".into());
         }
-        String::from_utf8(bytes).map_err(|_| "Choose a UTF-8 JSON file.".into())
+        Ok(bytes)
+    }
+
+    pub fn read_all(&self, file: &mut File) -> Result<String, String> {
+        String::from_utf8(self.read_bytes(file)?)
+            .map_err(|_| "This file is not UTF-8. Convert it to UTF-8 and reopen it.".into())
     }
 }
 
 impl DiskSource {
     pub fn page(&self, position: usize, end: Option<usize>) -> Result<SourcePage, String> {
-        let mut file = self.reference.reopen()?;
+        let mut file = self.reopen()?;
         let len = self.reference.bytes as usize;
         let position = position.min(len.saturating_sub(1));
         let offset = position / PAGE_BYTES * PAGE_BYTES;
@@ -116,6 +160,7 @@ impl DiskSource {
             .and_then(|_| file.read_exact(&mut bytes))
             .map_err(|_| "Could not read this source window. Reopen the file if it changed.")?;
         self.reference.unchanged(&file)?;
+        self.reopen()?;
         let ceil = |at: usize| {
             at + bytes[at..]
                 .iter()
@@ -149,8 +194,8 @@ mod tests {
         let mut file = tempfile::NamedTempFile::new().unwrap();
         let first = format!("\r\n{}🚀", " ".repeat(PAGE_BYTES - 3));
         write!(file, "{first}tail").unwrap();
-        let (reference, _) = FileReference::open(file.path()).unwrap();
-        let source = DiskSource::new(reference);
+        let (reference, opened) = FileReference::open(file.path()).unwrap();
+        let source = DiskSource::new(reference, opened).unwrap();
         let page = serde_json::to_value(source.page(0, None).unwrap()).unwrap();
         assert_eq!(page["text"], first);
         assert_eq!(page["line"], 1);
@@ -163,5 +208,24 @@ mod tests {
         assert_eq!(page["previous"], 0);
         std::fs::write(file.path(), "changed").unwrap();
         assert!(source.page(next, None).is_err());
+    }
+    #[test]
+    fn rejects_a_replacement_with_identical_length_and_timestamp() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("source.json");
+        std::fs::write(&path, "[1]").unwrap();
+        let (reference, opened) = FileReference::open(&path).unwrap();
+        let source = DiskSource::new(reference, opened).unwrap();
+
+        let mut replacement = tempfile::NamedTempFile::new_in(folder.path()).unwrap();
+        replacement.write_all(b"[2]").unwrap();
+        replacement
+            .as_file()
+            .set_times(std::fs::FileTimes::new().set_modified(source.reference.modified.unwrap()))
+            .unwrap();
+        replacement.persist(path).unwrap();
+
+        assert!(source.reference.reopen().is_ok());
+        assert!(source.page(0, None).err().unwrap().contains("was replaced"));
     }
 }

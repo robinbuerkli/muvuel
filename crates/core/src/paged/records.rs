@@ -52,6 +52,8 @@ enum Operator {
 struct Sort {
     field: Field,
     descending: bool,
+    #[serde(default)]
+    numeric: bool,
 }
 
 #[derive(Serialize)]
@@ -319,6 +321,14 @@ fn validate_field(field: &Field) -> bool {
     !field.is_empty() && field.len() <= 12 && field.iter().map(String::len).sum::<usize>() <= 512
 }
 
+impl PagedJson {
+    pub fn records_scope_at(&self, path: &[String]) -> Option<u32> {
+        let index = self.index.as_ref().ok()?;
+        let scope = index.at_path(&self.source, path)?;
+        index.entries[scope as usize].records.then_some(scope)
+    }
+}
+
 impl RecordResult {
     pub fn build(
         document: Arc<PagedJson>,
@@ -525,6 +535,41 @@ impl RecordResult {
         }
     }
 
+    pub fn visit_table(
+        &self,
+        mut visit: impl FnMut(&[Cow<'_, str>]) -> Result<(), String>,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<(), String> {
+        visit(&table_header(&self.columns, self.partial)?)?;
+        let source = &self.document.source;
+        let index = self.document.index.as_ref().expect("valid records index");
+        let mut cells = Vec::with_capacity(self.columns.len() + 1);
+        for &row in &self.rows {
+            ensure_current(&cancelled)?;
+            cells.clear();
+            cells.push(index.entries[row as usize].position.to_string().into());
+            cells.extend(
+                self.columns
+                    .iter()
+                    .map(|field| match index.cell(source, row, field) {
+                        Cell::Missing => Cow::Borrowed(""),
+                        Cell::Ambiguous => Cow::Borrowed("Ambiguous"),
+                        Cell::Present(id) => {
+                            let entry = index.entries[id as usize];
+                            let raw = &source[entry.start as usize..entry.end as usize];
+                            if matches!(entry.kind, Kind::String) {
+                                decode_string(raw).expect("valid JSON string")
+                            } else {
+                                Cow::Borrowed(raw)
+                            }
+                        }
+                    }),
+            );
+            visit(&cells)?;
+        }
+        Ok(())
+    }
+
     pub fn write_json(
         &self,
         mut output: impl Write,
@@ -562,6 +607,22 @@ impl RecordResult {
         }
         write(b"]\n")
     }
+}
+
+fn table_header(columns: &[Field], partial: bool) -> Result<Vec<Cow<'static, str>>, String> {
+    if partial {
+        return Err("Copy and export require a complete records result.".into());
+    }
+    let mut header = vec![Cow::Borrowed("Index")];
+    header.extend(columns.iter().map(|field| {
+        let mut path = String::new();
+        for part in field {
+            path.push('/');
+            path.push_str(&part.replace('~', "~0").replace('/', "~1"));
+        }
+        Cow::Owned(path)
+    }));
+    Ok(header)
 }
 
 fn ensure_current(cancelled: &impl Fn() -> bool) -> Result<(), String> {
@@ -646,6 +707,7 @@ mod tests {
                     sort: Some(Sort {
                         field: vec!["a".into()],
                         descending,
+                        numeric: false,
                     }),
                     ..Default::default()
                 },
@@ -703,3 +765,6 @@ mod tests {
         assert!(partial.write_json(Vec::new(), MAX_BYTES, || false).is_err());
     }
 }
+
+mod xml_records;
+pub use xml_records::XmlRecordResult;
