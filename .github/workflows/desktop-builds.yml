@@ -1,0 +1,116 @@
+name: Desktop builds
+
+on:
+  schedule:
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Package ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-universal
+            runner: macos-15
+            target: universal-apple-darwin
+            bundle: dmg
+            extension: dmg
+          - platform: windows-x64
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            bundle: nsis
+            extension: exe
+          - platform: linux-x64
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            bundle: appimage
+            extension: AppImage
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          cache: npm
+      - name: Check release version
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          if [[ "$RELEASE_TAG" != "v$version" ]]; then
+            echo "Expected tag v$version, got $RELEASE_TAG" >&2
+            exit 1
+          fi
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils
+      - run: rustup update stable --no-self-update
+      - run: rustup component add rustfmt clippy
+      - name: Install macOS targets
+        if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: npm ci
+      - run: npm run verify
+      - name: Build installer
+        env:
+          BUILD_TARGET: ${{ matrix.target }}
+          BUILD_BUNDLE: ${{ matrix.bundle }}
+          APPLE_SIGNING_IDENTITY: '-'
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        shell: bash
+        run: npm run desktop -- build --ci --target "$BUILD_TARGET" --bundles "$BUILD_BUNDLE" -- --locked
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: muvuel-${{ matrix.platform }}-${{ github.sha }}
+          path: target/${{ matrix.target }}/release/bundle/${{ matrix.bundle }}/*.${{ matrix.extension }}
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+          retention-days: 14
+
+  release:
+    name: Draft GitHub release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: muvuel-*-${{ github.sha }}
+          path: installers
+          merge-multiple: true
+      - name: Attach installers and checksums
+        working-directory: installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          sha256sum -- *.dmg *.exe *.AppImage > SHA256SUMS
+          draft=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)
+          case "$draft" in
+            true)
+              gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber ./*.dmg ./*.exe ./*.AppImage SHA256SUMS
+              ;;
+            false)
+              echo "Release $RELEASE_TAG is already published" >&2
+              exit 1
+              ;;
+            *)
+              gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+                --title "Muvuel $RELEASE_TAG" --generate-notes ./*.dmg ./*.exe ./*.AppImage SHA256SUMS
+              ;;
+          esac
