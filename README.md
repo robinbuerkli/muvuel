@@ -1,48 +1,40 @@
 # Muvuel
 
-A fast, local-first JSON workbench for inspecting and formatting large payloads, with keyboard navigation and session restore. Muvuel (*moo-VWEL*) blends *mudar* (“to change”) and *vuelta* (“a turn”). This first slice uses Tauri, a portable Rust parser core, Svelte, CodeMirror, and SQLite. Payloads stay on the current device.
+A fast, local-first JSON workbench for inspecting and formatting large payloads, with keyboard navigation and session restore. Muvuel (*moo-VWEL*) blends *mudar* (“to change”) and *vuelta* (“a turn”). Built with Rust, Tauri, and Svelte.
 
-## Run locally
+- Open JSON files up to 100 MiB. Edit drafts up to 1 MiB, or browse larger files in paged source and structure views.
+- Jump from a tree value to its source, copy its JSON Pointer, or format JSON while preserving key order, duplicate keys, and number spellings.
+- Resume your local workspace across launches. Open Commands with `⌘⇧P` or `Ctrl+Shift+P` to navigate and switch between system, light, and dark appearance.
 
-Install Node.js 22.20 or newer, Rust 1.94 or newer, and the [Tauri build prerequisites](https://v2.tauri.app/start/prerequisites/) for your platform. On macOS, use the Xcode command-line tools. The first dependency installation needs registry access.
+## Downloads
+
+Get tagged builds from [GitHub Releases](https://github.com/robinbuerkli/muvuel/releases). Nightly and manual builds are available from the successful [Desktop builds](https://github.com/robinbuerkli/muvuel/actions/workflows/desktop-builds.yml) runs. Download the artifact for your platform and extract the installer.
+
+| Platform | Package |
+| --- | --- |
+| macOS (Apple Silicon and Intel) | Universal `.dmg` |
+| Windows x64 | NSIS `.exe` |
+| Linux x64 | `.AppImage` |
+
+The macOS packages use ad-hoc signing, so Gatekeeper can show a first-launch warning. On managed Macs, use your IT team’s approved installation route. [Apple’s instructions](https://support.apple.com/en-us/102445)
+
+## Development
+
+Install Node.js 22.20+, Rust 1.94+, and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your platform.
 
 ```sh
 npm ci
 npm run desktop -- dev
-```
-
-Paste into the focused editor, open or drop a UTF-8 file, or use **Try an example**. Use **Open documents** to switch tabs and the two icons in the document toolbar to show or hide **Source** and **Structure**. Select a tree row to see its JSON Pointer. **Show in source** reveals the exact value in the editor. Command or Control with O opens a file, T starts a new tab, and S exports the draft.
-
-Choose **System**, **Light**, or **Dark** under **Appearance** or through the command palette. Muvuel remembers the selection on this device.
-
-Use **Format JSON** to indent a draft with two spaces and undo it like any edit. For a read-only file, use **Save formatted copy**. Formatting preserves key order, duplicate keys, number spellings, and string escapes.
-
-Open **Commands** with `⌘⇧P` on macOS or `Ctrl+Shift+P` on Windows and Linux. Search by action name or alias, then use the arrow keys and Enter to run it. Try `pretty`, `copy path`, or `switch tab`.
-
-## Preview limits
-
-- Edit up to 1 MiB of UTF-8 source with up to 10,000 values in the editable tree. Open files up to 100 MiB. Pasted or dropped payloads up to 16 MiB can open in their own read-only tab.
-- Read-only tabs page through source and structure. Very dense documents may reach the structure limit while source remains browsable. Reopening a file restores its branch and source position if the original file is still available and unchanged.
-- Up to 12 tabs. Drafts, read-only pastes and drops, and view settings are stored in the current user’s app data, including malformed drafts. Treat the local workspace as you would any other unencrypted file containing a payload.
-
-## Verify a change
-
-```sh
 npm run verify
 ```
 
-The check covers the frontend bundle and types, tree navigation and pointer behavior, Rust formatting and lints, parser fidelity, and SQLite recovery. CI also compiles the core for `wasm32-unknown-unknown`.
+Run the navigation benchmark with `npm run bench:navigation -- /path/to/fixture.json`. Keep the benchmark window in the foreground until it prints `NAVIGATION_BENCHMARK`. [20,000-record USGS fixture](https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson&starttime=2025-01-01&endtime=2026-01-01&eventtype=earthquake&orderby=time-asc&limit=20000) · [100 MiB fixture](https://samplefile.com/samples/document/json/)
 
-## Measure desktop navigation
 
-Run the benchmark against either fixture and leave its window in the foreground until the terminal prints `NAVIGATION_BENCHMARK`. It starts a separate development window with a fresh workspace. [20,000-record USGS fixture](https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson&starttime=2025-01-01&endtime=2026-01-01&eventtype=earthquake&orderby=time-asc&limit=20000), [100 MiB long-string fixture](https://samplefile.com/samples/document/json/).
+## Releases
 
-```sh
-npm run bench:navigation -- /path/to/usgs-earthquakes-20000.json
-# Or test the 100 MiB long-string fixture.
-npm run bench:navigation -- /path/to/json-sample-100mb.json
-```
+Desktop builds run nightly and can also be dispatched from Actions. To cut a release, update `version` in `src-tauri/tauri.conf.json` and push the matching `v` tag, such as `v0.1.0`. Review the draft release and its `SHA256SUMS` before publishing.
 
-It reports initial open time and p50 and p95 in milliseconds from a scripted interaction to the WebKit frame after the expected UI state appears. Each action has 20 measured trials after warmup. Both fixtures exercise branch navigation, opening and closing the Source pane, source jumps, tab switches, and a source jump during a second import. The palette is measured at idle and during import. The large array also exercises structure scrolling and paging. The large string exercises source scrolling and paging. Compare the results with the provisional 50 ms p95 navigation target. Packaged release builds and physical display latency need their own measurements.
+## License
 
-Code is available under either [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
+[MIT](LICENSE)

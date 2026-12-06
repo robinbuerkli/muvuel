@@ -1,5 +1,22 @@
+# Build and dependency directories
 /target/
 /node_modules/
 /ui/dist/
 /src-tauri/gen/
+
+# Local editor and OS files
+/.idea/
+/.vscode/
 .DS_Store
+Thumbs.db
+*.swp
+*.log
+
+# Local configuration and signing keys
+.env
+.env.*
+!.env.example
+*.p12
+*.pfx
+*.p8
+*.mobileprovision
