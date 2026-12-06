@@ -10,7 +10,7 @@ const find = (selector) => document.querySelector(selector);
 const open = () => find('button[aria-label="Open file"]');
 const tree = () => find('section[aria-label="Read-only structure"] .tree-scroll');
 const marker = () => find('section[aria-label="Read-only JSON"] mark');
-const source = () => find('section[aria-label="Read-only JSON"] pre');
+const source = () => find('section[aria-label="Read-only JSON"] .large-source');
 const tabs = () => [...document.querySelectorAll('.document-tab')];
 const branch = () => find('nav[aria-label="Current branch"] .branch-name')?.textContent.trim();
 const inBranch = (name) => branch() === name && tree()?.getAttribute('aria-busy') === 'false';
@@ -83,6 +83,16 @@ async function benchmark() {
   const fixture = tabs()[1].querySelector('.tab-label');
   fixture.closest('.document-tab').scrollIntoView({ block: 'nearest' });
   const wide = Boolean(find('button[aria-label="Open children of features"]'));
+  const preview = find('button[aria-label="Formatted preview"]');
+  preview.click();
+  await until(() => preview.getAttribute('aria-pressed') === 'true' && source()?.textContent.includes('{\n  "'), 'the formatted preview');
+  source().scrollTop = source().scrollHeight;
+  await until(() => source().querySelectorAll('.chunk-start').length >= 2, 'the next formatted chunk after scrolling');
+  if (source().querySelectorAll('.chunk-start').length > 5) throw new Error('Too many JSON chunks were rendered.');
+  preview.click();
+  await until(() => preview.getAttribute('aria-pressed') === 'false' && source(), 'return to original JSON');
+  sourcePane().click();
+  await until(() => !source(), 'structure only');
   if (wide) {
     const type = find('.row-reveal[title="Show type in JSON"]');
     const { right, top, height } = type.closest('.large-row').getBoundingClientRect();
@@ -116,7 +126,10 @@ async function benchmark() {
     const target = index % 2 ? 0 : 384;
     return measure(() => { viewport.scrollTop = target; }, () => viewport.scrollTop === target, 'the scroll position');
   }
-  if (wide) results.push(await sample('Scroll within 200 rows', (index) => scroll(tree(), index)));
+  if (wide) {
+    results.push(await sample('Scroll within 200 rows', (index) => scroll(tree(), index)));
+    await measure(() => { tree().scrollTop = 0; }, () => find('.large-row button[aria-label="Open children of 0"]'), 'the first row');
+  }
 
   results.push(await sample('Open record or return to parent', (index) => {
     const back = index % 2 === 1;
@@ -128,11 +141,10 @@ async function benchmark() {
       find('nav[aria-label="Current branch"] button').click();
       await until(() => inBranch(container), 'the parent array');
     }
-    results.push(await sample('Change structure page', (index) => {
-      const buttons = find('nav[aria-label="Structure pages"]').querySelectorAll('button');
-      const back = index % 2 === 1;
-      return measure(() => buttons[back ? 0 : 1].click(), () => inBranch(container) &&
-        find('.large-row .node-label')?.textContent === (back ? '0' : '200'), 'the requested record page');
+    results.push(await sample('Scroll across Structure windows', (index) => {
+      const row = index % 2 === 1 ? 0 : 200;
+      return measure(() => { tree().scrollTop = row * 36; }, () => inBranch(container) &&
+        find('.large-row button[aria-label="Open children of ' + row + '"]'), 'the requested record row');
     }));
   }
   const browseBranch = branch();
@@ -149,12 +161,9 @@ async function benchmark() {
   }
   if (!wide) {
     results.push(await sample('Scroll within a source page', (index) => scroll(source(), index)));
-    results.push(await sample('Change source page', (index) => {
-      const previous = source();
-      const buttons = find('nav[aria-label="JSON pages"]').querySelectorAll('button');
-      return measure(() => buttons[index % 2 ? 0 : 1].click(),
-        () => source() && source() !== previous, 'the requested source page');
-    }));
+    const count = () => source().querySelectorAll('.chunk-start').length;
+    source().scrollTop = source().scrollHeight;
+    await until(() => count() >= 2, 'additional JSON text after scrolling');
   }
   let nextSourceRow = 0;
   async function jump() {
@@ -215,7 +224,7 @@ async function benchmarkAnalysis() {
   const statusOf = (selector) => find(selector + ' [role="status"]')?.textContent ?? '';
   const findStatus = () => statusOf('.find-bar');
   const recordStatus = () => statusOf('.records-head');
-  const recordRows = () => [...document.querySelectorAll('.records-scroll tbody tr')];
+  const recordRows = () => [...document.querySelectorAll('.records-scroll tbody tr[aria-rowindex]')];
   const containingTable = () => find('.structure-pane button[aria-label="Open containing records table"]');
   let nextRow = 0;
   const jump = async (workload) => {
@@ -237,6 +246,15 @@ async function benchmarkAnalysis() {
   if (wide) {
     await until(() => inBranch('99999') && tree().querySelector('[aria-current="true"] .node-label')?.textContent === 'text',
       'highlighted read-only Find result in Structure');
+    const preview = find('button[aria-label="Formatted preview"]');
+    const rawMarker = marker();
+    preview.click();
+    await until(() => preview.getAttribute('aria-pressed') === 'true' && marker() !== rawMarker &&
+      marker()?.textContent === 'muvuel-bench-rare', 'the original Find span in formatted JSON');
+    const formattedMarker = marker();
+    preview.click();
+    await until(() => preview.getAttribute('aria-pressed') === 'false' && marker() !== formattedMarker &&
+      marker()?.textContent === 'muvuel-bench-rare', 'the original Find span after disabling the preview');
     containingTable().click();
     await until(() => recordStatus().includes('100,000'), 'the containing table from the read-only match');
     find('[aria-label="Close records table"]').click();
@@ -269,9 +287,14 @@ async function benchmarkAnalysis() {
 
   if (wide) {
     find('button[aria-label="Open records table for records"]').click();
-    await until(() => recordRows().length === 50 && recordStatus().includes('100,000'), 'the first record page');
-    find('nav[aria-label="Record pages"] button:last-child').click();
-    await until(() => find('button[aria-label="Show record 50"]'), 'the next record page');
+    await until(() => recordRows().length > 0 && recordStatus().includes('100,000'), 'the first record page');
+    find('.records-scroll').scrollTop = 1_700;
+    await until(() => find('button[aria-label="Show record 50"]'), 'the next record window');
+    const seek = find('form[aria-label="Record navigation"]');
+    setField(seek.querySelector('input'), '90001');
+    seek.requestSubmit();
+    await until(() => find('button[aria-label="Show record 90000"]'), 'a distant virtual record');
+    if (recordRows().length >= 50) throw new Error('The table rendered more rows than its viewport requires.');
     const filter = find('form[aria-label="Filter records"]');
     setField(filter.querySelector('[aria-label="Filter field"]'), '/status');
     setField(filter.querySelector('select'), 'greaterEqual');
@@ -313,7 +336,7 @@ async function benchmarkAnalysis() {
     initial.click();
     await until(() => find('.cm-editor') && !find('.records-panel'), 'independent scratch tab');
     fixture.click();
-    await until(() => recordStatus().includes('50,000') && recordRows().length === 50, 'restored table for original tab');
+    await until(() => recordStatus().includes('50,000') && recordRows().length > 0, 'restored table for original tab');
     await until(() => find('.save-status')?.textContent === 'Saved locally', 'the saved workspace');
     const workspace = await invoke('load_session');
     const saved = workspace.tabs.find((tab) => tab.table);
@@ -374,5 +397,5 @@ try {
   console.table(report.results);
   await emit('navigation-benchmark', report);
 } catch (error) {
-  await emit('navigation-benchmark', { error: String(error) });
+  await emit('navigation-benchmark', { error: String(error), stack: error instanceof Error ? error.stack : undefined });
 }

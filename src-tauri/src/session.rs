@@ -36,6 +36,10 @@ struct Tab {
     #[serde(default)]
     page: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    scroll_row: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scroll_byte: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     find: Option<muvuel_core::FindOptions>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     table: Option<TableState>,

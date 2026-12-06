@@ -5,6 +5,66 @@ const DRAFT_LIMIT: &str = "Formatted JSON would exceed the 1 MiB editing limit."
 const COPY_LIMIT: &str = "Formatted JSON would exceed the 256 MiB export limit.";
 const INDENT: [u8; 1024] = [b' '; 1024];
 
+fn spacing(previous: u8, first: u8, depth: usize) -> Result<(&'static str, usize), &'static str> {
+    let closes = matches!(first, b']' | b'}');
+    let follows_open = matches!(previous, b'[' | b'{');
+    if (closes && !follows_open) || (!closes && matches!(previous, b'[' | b'{' | b',')) {
+        let indent = depth * 2;
+        if indent > INDENT.len() {
+            return Err("JSON nesting is too deep to format.");
+        }
+        return Ok(("\n", indent));
+    }
+    Ok((if previous == b':' { " " } else { "" }, 0))
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Layout {
+    previous: u8,
+    depth: usize,
+    quoted: bool,
+    escaped: bool,
+    atom: bool,
+}
+
+impl Layout {
+    // A page can start inside a string, an escape or a number.
+    pub(crate) fn advance(
+        &mut self,
+        byte: u8,
+    ) -> Result<Option<(&'static str, usize)>, &'static str> {
+        if self.quoted {
+            if self.escaped {
+                self.escaped = false;
+            } else if byte == b'\\' {
+                self.escaped = true;
+            } else if byte == b'"' {
+                self.quoted = false;
+            }
+            return Ok(Some(("", 0)));
+        }
+        if byte.is_ascii_whitespace() {
+            self.atom = false;
+            return Ok(None);
+        }
+        let punctuation = matches!(byte, b'{' | b'}' | b'[' | b']' | b',' | b':');
+        if self.atom && !punctuation {
+            return Ok(Some(("", 0)));
+        }
+        if matches!(byte, b']' | b'}') {
+            self.depth -= 1;
+        }
+        let gap = spacing(self.previous, byte, self.depth)?;
+        if matches!(byte, b'[' | b'{') {
+            self.depth += 1;
+        }
+        self.previous = byte;
+        self.quoted = byte == b'"';
+        self.atom = !punctuation && !self.quoted;
+        Ok(Some(gap))
+    }
+}
+
 pub fn format_json(source: &str) -> Result<String, String> {
     if source.len() > MAX_BYTES {
         return Err(DRAFT_LIMIT.into());
@@ -43,20 +103,15 @@ fn format_validated(
     let mut token = |text: &[u8]| {
         let first = text[0];
         let closes = matches!(first, b']' | b'}');
-        let follows_open = matches!(previous, b'[' | b'{');
         if closes {
             depth -= 1;
         }
-        if (closes && !follows_open) || (!closes && matches!(previous, b'[' | b'{' | b',')) {
-            write(b"\n")?;
-            write(
-                INDENT
-                    .get(..depth * 2)
-                    .ok_or("JSON nesting is too deep to format.")?,
-            )?;
+        let (gap, indent) = spacing(previous, first, depth)?;
+        if !gap.is_empty() {
+            write(gap.as_bytes())?;
         }
-        if previous == b':' {
-            write(b" ")?;
+        if indent > 0 {
+            write(&INDENT[..indent])?;
         }
         write(text)?;
         if matches!(first, b'[' | b'{') {

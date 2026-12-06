@@ -14,7 +14,7 @@
 
   type View = 'source' | 'split' | 'tree';
   type LargeFile = { bytes: number };
-  type Tab = { id: number; title: string; source: string; view: View; expanded: number[]; selected: number | null; cursor: number; large?: LargeFile | null; scope?: number; page?: number; find?: FindOptions; table?: TableState };
+  type Tab = { id: number; title: string; source: string; view: View; expanded: number[]; selected: number | null; cursor: number; large?: LargeFile | null; scope?: number; page?: number; scrollRow?: number; scrollByte?: number; find?: FindOptions; table?: TableState };
   type Workspace = { activeId: number; tabs: Tab[] };
   type Inspection = { nodes: Node[] } | { diagnostic: { message: string; offset: number } };
   type OpenedFile = { title: string; source: string; large: LargeFile | null };
@@ -113,6 +113,8 @@
   const inspections = new SvelteMap<number, { source: string; result: Inspection }>();
   const largeLoads = new Map<number, Promise<void>>();
   const largeReady = new SvelteSet<number>();
+  const formattedPreviews = new SvelteSet<number>();
+  const preparingPreviews = new SvelteSet<number>();
   const inspected = $derived(inspections.get(active.id));
   const result = $derived(inspected?.source === active.source ? inspected.result : undefined);
   const nodes = $derived(result && 'nodes' in result ? result.nodes : []);
@@ -291,6 +293,8 @@
     if (foundNode?.id === id) foundNode = undefined;
     if (tab.large) {
       largeReady.delete(id);
+      formattedPreviews.delete(id);
+      preparingPreviews.delete(id);
       void invoke('close_large', { id }).catch(() => {});
     }
     inspections.delete(id);
@@ -434,6 +438,7 @@
     if (!active.large) return jump(start, end, focus);
     highlight = { id: activeId, start, end };
     active.cursor = start;
+    active.scrollByte = undefined;
     if (active.view === 'tree') changeView('split');
     else changed();
   }
@@ -444,6 +449,7 @@
       if (active.large) {
         active.scope = target.scope;
         active.page = target.offset;
+        active.scrollRow = undefined;
       }
       changeView('split');
     }
@@ -501,6 +507,24 @@
     }
   }
 
+  async function toggleFormattedPreview() {
+    if (previewDisabled()) return;
+    const id = activeId;
+    if (formattedPreviews.delete(id)) return;
+    preparingPreviews.add(id);
+    error = '';
+    try {
+      await invoke('prepare_format', { id });
+      if (!tabs.some((tab) => tab.id === id)) return;
+      formattedPreviews.add(id);
+      if (activeId === id && active.view === 'tree') changeView('split');
+    } catch (reason) {
+      if (activeId === id) error = String(reason);
+    } finally {
+      preparingPreviews.delete(id);
+    }
+  }
+
   async function copy(text: string) {
     try { await navigator.clipboard.writeText(text); }
     catch { error = 'Clipboard access failed.'; }
@@ -525,7 +549,7 @@
     if (pane === 'source' && editor) editor.focus();
     else {
       const section = document.querySelector<HTMLElement>(pane === 'source' ? '.source-pane' : '.structure-pane');
-      (section?.querySelector<HTMLElement>(pane === 'source' ? 'pre' : '.tree-scroll') ?? section)?.focus();
+      (section?.querySelector<HTMLElement>(pane === 'source' ? '.large-source' : '.tree-scroll') ?? section)?.focus();
     }
   }
 
@@ -541,6 +565,9 @@
     : hasDraftText ? undefined : 'Enter a JSON value first.');
   const exportDisabled = () => whenReady() ?? (exporting || formatting !== null ? 'Another export or format is running.'
     : active.large || !active.source ? 'An editable draft with content is required.' : undefined);
+  const previewDisabled = () => whenReady() ?? (!active.large ? 'Choose a read-only file.'
+    : !largeReady.has(activeId) ? 'Wait for the file to open.'
+    : preparingPreviews.has(activeId) ? 'Preparing the formatted preview.' : undefined);
   const openExample = () => addTab('Example.json', example);
 
   const commands: Command[] = [
@@ -567,7 +594,8 @@
     { id: 'copy-rows', label: 'Copy Matching Rows', disabled: () => records?.exportUnavailable(), run: () => records?.send('copy') },
     { id: 'export-rows', label: 'Export Matching Rows', disabled: () => records?.exportUnavailable(), run: () => records?.send('export') },
     { id: 'format', label: 'Format JSON', aliases: ['pretty print', 'pretty', 'indent'], disabled: () => formatDisabled(false), run: formatDocument },
-    { id: 'formatted-copy', label: 'Save Formatted Copy…', aliases: ['format read-only'], disabled: () => formatDisabled(true), run: formatDocument },
+    { id: 'formatted-preview', label: 'Toggle Formatted Preview', aliases: ['format read-only', 'preview formatted', 'show original'], disabled: previewDisabled, run: toggleFormattedPreview },
+    { id: 'formatted-copy', label: 'Save Formatted Copy…', disabled: () => formatDisabled(true), run: formatDocument },
     { id: 'export', label: 'Export JSON…', aliases: ['save as'], shortcut: `${mod}S`, disabled: exportDisabled, run: exportDraft },
     { id: 'paste', label: 'Paste JSON', shortcut: `${mod}V`, disabled: () => whenReady() ?? (!editor || active.large || !navigator.clipboard?.readText
       ? 'Use your system paste shortcut in an editable draft.' : undefined), run: pasteDraft },
@@ -666,6 +694,11 @@
         <button type="button" aria-label="Find in document" title={'Find in document (' + mod + 'F)'} disabled={!ready}
           onclick={() => find?.open()}><span class="search-icon" aria-hidden="true"></span></button>
         {#if active.large}
+          <button type="button" aria-label="Formatted preview" aria-pressed={formattedPreviews.has(activeId)}
+            title={formattedPreviews.has(activeId) ? 'Show original JSON' : 'Preview formatted JSON in memory'}
+            disabled={Boolean(previewDisabled())} onclick={toggleFormattedPreview}>
+            <span class:busy={preparingPreviews.has(activeId)}>{preparingPreviews.has(activeId) ? 'Preparing…' : formattedPreviews.has(activeId) ? 'Show original' : 'Preview formatted'}</span>
+          </button>
           <button type="button" disabled={Boolean(formatDisabled(true))} onclick={formatDocument}>
             <span class:busy={formatting === active.id}>{formatting === active.id ? 'Saving formatted copy…' : 'Save formatted copy'}</span>
           </button>
@@ -711,9 +744,10 @@
       {#key active.id}
         <Large bind:this={largeView} id={active.id} bytes={active.large.bytes} view={active.view} scope={active.scope ?? 0} offset={active.page ?? 0}
           position={active.cursor} end={highlight?.id === active.id && highlight.start === active.cursor ? highlight.end : undefined} ready={loadLarge}
-          match={selectedMatch}
-          browse={(scope, offset) => { foundNode = undefined; active.scope = scope; active.page = offset; changed(); }}
-          locate={(position) => { highlight = undefined; active.cursor = position; changed(); }}
+          match={selectedMatch} formatted={formattedPreviews.has(activeId)}
+          browse={(scope, offset) => { foundNode = undefined; active.scope = scope; active.page = offset; active.scrollRow = undefined; changed(); }}
+          resume={() => ({ row: active.scrollRow, byte: active.scrollByte })}
+          remember={(field, position) => { if (active[field] !== position) { active[field] = position; changed(); } }}
           jump={(start, end, node) => { if (selectedMatch?.node !== node) foundNode = undefined; revealRange(start, end); }}
           records={openRecords} />
       {/key}

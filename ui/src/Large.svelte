@@ -1,15 +1,17 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import type { Command } from './commands';
   import type { FindTarget } from './Find.svelte';
 
+  import { RowWindow } from './row-window.svelte';
+
   type Row = { id: number; label: string; kind: string; preview: string; children: number; start: number; end: number; duplicate: boolean };
   type Page = { scope: Row; parent: number | null; parentOffset: number; offset: number; rows: Row[] };
   type Diagnostic = { message: string; offset: number };
-  type Source = { text: string; start: number; end: number; anchor: number; highlight_end: number | null; tokens: [number, number, string][] };
+  type Source = { text: string; start: number; end: number; anchor: number; highlight_end: number | null; previous: number | null; next: number | null; tokens: [number, number, string][] };
 
-  let { id, bytes, view, scope, offset, position, end, match, ready, browse, locate, jump, records }: {
+  let { id, bytes, view, scope, offset, position, end, match, formatted, ready, browse, jump, records, resume, remember }: {
     id: number;
     bytes: number;
     view: 'source' | 'split' | 'tree';
@@ -18,17 +20,25 @@
     position: number;
     end?: number;
     match?: FindTarget;
+    formatted: boolean;
     ready: (id: number) => Promise<void>;
     browse: (scope: number, offset: number) => void;
-    locate: (position: number) => void;
     jump: (start: number, end: number, node?: number) => void;
     records: (scope: number) => void;
+    resume: () => { row?: number; byte?: number };
+    remember: (field: 'scrollRow' | 'scrollByte', position: number) => void;
   } = $props();
 
   let loaded = $state(false);
   let failure = $state('');
   let result = $state.raw<Page | { diagnostic: Diagnostic }>();
   let source = $state.raw<Source>();
+  let chunks = $state.raw<Source[]>([]);
+  let sourceViewport = $state<HTMLDivElement>();
+  let sourceRequest = $state(0);
+  let sourceEpoch = 0;
+  let fetchingChunk = false;
+  let sourceFormatted = false;
   let sourcePosition = $state<number>();
   let treeError = $state('');
   let sourceError = $state('');
@@ -36,6 +46,8 @@
   let marker = $state<HTMLElement>();
   let jumpStart = $state<HTMLElement>();
   let structure = $state<HTMLDivElement>();
+  let structureHeight = $state(0);
+  const rows = new RowWindow<Row>(200, 36);
   let rowInput = $state<HTMLInputElement>();
   const page = $derived(result && 'rows' in result ? result : undefined);
   const diagnostic = $derived(result && 'diagnostic' in result ? result.diagnostic : undefined);
@@ -43,19 +55,76 @@
     ? source.highlight_end : Math.min(source.text.length, source.anchor + ((source.text.codePointAt(source.anchor) ?? 0) > 0xffff ? 2 : 1))) : 0);
   const showSource = $derived(view !== 'tree');
   const showStructure = $derived(view !== 'source');
+  const sourceEnd = $derived(chunks.at(-1)?.end ?? source?.end ?? 0);
+  const findOffset = $derived(match?.scope === scope ? match.offset : undefined);
   const recordTarget = $derived(match?.records ?? (page?.scope.kind === 'array' ? scope : undefined));
   const sourceUnavailable = () => showSource && source && sourcePosition === position && !sourceError ? undefined : 'Open the JSON pane and wait for its page.';
   const branchUnavailable = () => showStructure && page && !paging && !treeError ? undefined : 'Open Structure and wait for its page.';
-  const previousSourceUnavailable = () => sourceUnavailable() ?? (source?.start === 0 ? 'Already at the first JSON page.' : undefined);
-  const nextSourceUnavailable = () => sourceUnavailable() ?? (source && source.end >= bytes ? 'Already at the last JSON page.' : undefined);
-  const previousBranchUnavailable = () => branchUnavailable() ?? (page?.offset === 0 ? 'Already at the first structure page.' : undefined);
-  const nextBranchUnavailable = () => branchUnavailable() ?? (page && page.offset + page.rows.length >= page.scope.children ? 'Already at the last structure page.' : undefined);
+  const previousSourceUnavailable = () => sourceUnavailable() ?? (!sourceViewport?.scrollTop && chunks[0]?.previous == null ? 'Already at the beginning of JSON.' : undefined);
+  const nextSourceUnavailable = () => sourceUnavailable() ?? (chunks.at(-1)?.next == null && atSourceEnd() ? 'Already at the end of JSON.' : undefined);
+  const previousBranchUnavailable = () => branchUnavailable() ?? (structure?.scrollTop ? undefined : 'Already at the first row.');
+  const nextBranchUnavailable = () => branchUnavailable() ?? (rows.after === 0 ? 'Already at the last rows.' : undefined);
   const parentUnavailable = () => branchUnavailable() ?? (page?.parent == null ? 'This branch has no parent.' : undefined);
 
-  function previousSource() { if (!previousSourceUnavailable() && source) locate(Math.max(0, source.start - 8192)); }
-  function nextSource() { if (!nextSourceUnavailable() && source) locate(source.end); }
-  function previousBranch() { if (!previousBranchUnavailable() && page) browse(scope, Math.max(0, page.offset - page.rows.length)); }
-  function nextBranch() { if (!nextBranchUnavailable() && page) browse(scope, page.offset + page.rows.length); }
+  function atSourceEnd() {
+    return sourceViewport && sourceViewport.scrollHeight - sourceViewport.scrollTop - sourceViewport.clientHeight < 2;
+  }
+
+  function scrollSource(direction: number) {
+    if (sourceViewport) {
+      sourceViewport.scrollBy(0, direction * sourceViewport.clientHeight);
+      void fillSource(direction);
+    }
+  }
+
+  function sourceScrolled() {
+    if (!sourceViewport || fetchingChunk || sourcePosition !== position) return;
+    const top = sourceViewport.getBoundingClientRect().top + 16;
+    let at = chunks[0]?.start;
+    for (const anchor of sourceViewport.querySelectorAll<HTMLElement>('.chunk-start')) {
+      if (anchor.getBoundingClientRect().top > top) break;
+      at = Number(anchor.dataset.byte);
+    }
+    if (at !== undefined) remember('scrollByte', at);
+    void fillSource();
+  }
+
+  async function fillSource(direction = 0) {
+    if (!sourceViewport || fetchingChunk || !chunks.length || sourceFormatted !== formatted || sourcePosition !== position) return;
+    const viewport = sourceViewport;
+    const { scrollTop, clientHeight, scrollHeight } = viewport;
+    if (!clientHeight) return;
+    const above = chunks[0].previous;
+    const below = chunks.at(-1)?.next;
+    const prepend = direction < 0 || (direction === 0 && (below == null || scrollHeight - clientHeight - scrollTop > 240));
+    const request = prepend ? (scrollTop < 240 ? above : null) : (scrollHeight - clientHeight - scrollTop < 240 ? below : null);
+    if (request == null) return;
+    const epoch = sourceEpoch;
+    fetchingChunk = true;
+    let needsMore = false;
+    try {
+      const selectionEnd = source && end !== undefined && request >= source.end && request < end ? end : undefined;
+      const next = await invoke<Source>('large_source', { id, position: request, end: selectionEnd, formatted });
+      if (epoch !== sourceEpoch || viewport !== sourceViewport) return;
+      const previous = chunks;
+      const retained = prepend ? previous.slice(0, 4) : previous.slice(-4);
+      const anchor = viewport.querySelector('[data-byte="' + retained[0].start + '"]');
+      const top = anchor?.getBoundingClientRect().top;
+      chunks = prepend ? [next, ...retained] : [...retained, next];
+      await tick();
+      if (epoch !== sourceEpoch || viewport !== sourceViewport) return;
+      if (top !== undefined && anchor) viewport.scrollTop += anchor.getBoundingClientRect().top - top;
+      needsMore = chunks.length < 5 && viewport.scrollHeight <= viewport.clientHeight && chunks.at(-1)?.next != null;
+    } catch (error) {
+      if (epoch === sourceEpoch) sourceError = String(error);
+    } finally {
+      if (epoch === sourceEpoch) fetchingChunk = false;
+    }
+    if (needsMore) void fillSource(1);
+  }
+
+  function previousBranch() { if (!previousBranchUnavailable()) structure?.scrollBy(0, -structureHeight); }
+  function nextBranch() { if (!nextBranchUnavailable()) structure?.scrollBy(0, structureHeight); }
   function goToParent() { if (!parentUnavailable() && page?.parent != null) browse(page.parent, page.parentOffset); }
   function scrollToJump() {
     if (marker?.classList.contains('range')) jumpStart?.scrollIntoView({ block: 'center' });
@@ -63,7 +132,10 @@
   }
 
   function showRow(row: Row) {
-    if (sourcePosition === row.start && position === row.start && end === row.end) scrollToJump();
+    if (sourcePosition === row.start && position === row.start && end === row.end) {
+      if (marker) scrollToJump();
+      else sourceRequest++;
+    }
     jump(row.start, row.end, row.id);
   }
 
@@ -86,14 +158,14 @@
   }
 
   const commands: Command[] = [
-    { id: 'previous-source-page', label: 'Previous JSON Page', aliases: ['previous source page'], disabled: previousSourceUnavailable, run: previousSource },
-    { id: 'next-source-page', label: 'Next JSON Page', aliases: ['next source page'], disabled: nextSourceUnavailable, run: nextSource },
-    { id: 'previous-structure-page', label: 'Previous Structure Page', disabled: previousBranchUnavailable, run: previousBranch },
-    { id: 'next-structure-page', label: 'Next Structure Page', disabled: nextBranchUnavailable, run: nextBranch },
+    { id: 'previous-source-page', label: 'Scroll JSON Up', aliases: ['previous source page', 'previous json page'], disabled: previousSourceUnavailable, run: () => scrollSource(-1) },
+    { id: 'next-source-page', label: 'Scroll JSON Down', aliases: ['next source page', 'next json page'], disabled: nextSourceUnavailable, run: () => scrollSource(1) },
+    { id: 'previous-structure-page', label: 'Scroll Structure Up', aliases: ['previous structure page'], disabled: previousBranchUnavailable, run: previousBranch },
+    { id: 'next-structure-page', label: 'Scroll Structure Down', aliases: ['next structure page'], disabled: nextBranchUnavailable, run: nextBranch },
     { id: 'structure-parent', label: 'Go to Parent Branch', disabled: parentUnavailable, run: goToParent },
     { id: 'source-branch', label: 'Show Current Branch in JSON', aliases: ['jump to source', 'show current branch in source'], disabled: branchUnavailable, run: showBranch },
     { id: 'source-diagnostic', label: 'Show Read-Only Diagnostic', aliases: ['parse error'], disabled: () => diagnostic ? undefined : 'No read-only diagnostic.', run: showDiagnostic },
-    { id: 'structure-row', label: 'Go to Row…', disabled: () => branchUnavailable() ?? (rowInput ? undefined : 'All rows are on this page.'), run: () => rowInput?.focus() },
+    { id: 'structure-row', label: 'Go to Row…', disabled: () => branchUnavailable() ?? (rowInput ? undefined : 'This branch has no rows.'), run: () => rowInput?.focus() },
   ];
 
   export function getCommands() { return commands; }
@@ -103,8 +175,25 @@
     event.preventDefault();
     const form = event.currentTarget as HTMLFormElement;
     const child = Number(new FormData(form).get('child'));
-    if (child > 0) browse(scope, child - 1);
+    if (child > 0 && page && structure) {
+      rows.seek(structure, child - 1, page.scope.children);
+      refreshRows();
+    }
   }
+
+  function refreshRows() {
+    if (!page || !structure) return;
+    const branch = page.scope.id;
+    rows.update(structure, page.scope.children, async (offset) => {
+      const result = await invoke<Page | { diagnostic: Diagnostic }>('large_page', { id, scope: branch, offset });
+      if ('diagnostic' in result) throw new Error(result.diagnostic.message);
+      return result.rows;
+    }, (error) => { treeError = String(error); });
+  }
+
+  $effect(() => {
+    if (structure && structureHeight > 0 && !paging) untrack(refreshRows);
+  });
 
   onMount(() => {
     let current = true;
@@ -118,12 +207,22 @@
 
   $effect(() => {
     if (!loaded || !showStructure) return;
-    const query = { id, scope, offset };
+    const query = { id, scope, offset: findOffset ?? untrack(() => resume().row) ?? offset };
+    // The explicit destination is reactive, separate from the position saved during scrolling.
+    const requested = offset;
     let current = true;
     paging = true;
     treeError = '';
-    void invoke<Page | { diagnostic: Diagnostic }>('large_page', query).then((next) => {
-      if (current) result = next;
+    void invoke<Page | { diagnostic: Diagnostic }>('large_page', query).then(async (next) => {
+      if (!current) return;
+      result = next;
+      if (!('rows' in next)) return;
+      rows.reset(next.offset, next.rows, next.scope.children);
+      await tick();
+      if (!current || !structure || requested !== offset) return;
+      const matchRow = next.rows.findIndex(row => row.id === match?.node);
+      rows.seek(structure, matchRow < 0 ? query.offset : next.offset + matchRow, next.scope.children);
+      refreshRows();
     }, (error: unknown) => {
       if (current) treeError = String(error);
     }).finally(() => { if (current) paging = false; });
@@ -132,29 +231,54 @@
 
   $effect(() => {
     if (!loaded || !showSource) return;
-    const query = { id, position, end };
-    let current = true;
+    const target = position;
+    const query = { id, position: end === undefined ? untrack(() => resume().byte) ?? target : target, end, formatted };
+    const request = sourceRequest;
+    const epoch = ++sourceEpoch;
+    fetchingChunk = false;
     sourceError = '';
-    void invoke<Source>('large_source', query).then((next) => {
-      if (current) {
-        source = next;
-        sourcePosition = query.position;
-      }
+    void invoke<Source>('large_source', query).then(async (next) => {
+      if (epoch !== sourceEpoch || request !== sourceRequest) return;
+      source = next;
+      chunks = [next];
+      sourcePosition = target;
+      sourceFormatted = query.formatted;
+      await tick();
+      if (epoch !== sourceEpoch) return;
+      if (sourceViewport) sourceViewport.scrollTop = 0;
+      scrollToJump();
+      void fillSource();
     }, (error: unknown) => {
-      if (current) sourceError = String(error);
+      if (epoch === sourceEpoch) sourceError = String(error);
     });
-    return () => { current = false; };
+    return () => { sourceEpoch++; };
   });
-
-  $effect(scrollToJump);
 
   $effect(() => {
     const node = match?.node;
-    if (node !== undefined) structure?.querySelector('[data-node="' + node + '"]')?.scrollIntoView({ block: 'nearest' });
+    if (node === undefined || paging || !page || !structure) return;
+    const index = page.rows.findIndex(row => row.id === node);
+    if (index >= 0) untrack(() => {
+      if (structure && page) rows.seek(structure, page.offset + index, page.scope.children);
+      refreshRows();
+    });
   });
 </script>
 
 {#snippet codePieces(page: Source, start: number, end: number)}{#each sourcePieces(page, start, end) as piece}{#if piece.kind}<span class={'json-' + piece.kind}>{piece.text}</span>{:else}{piece.text}{/if}{/each}{/snippet}
+
+{#snippet chunkText(chunk: Source)}
+  {#if chunk === source}
+    {#key chunk}
+      {@render codePieces(chunk, 0, chunk.anchor)}<mark class:range={chunk.highlight_end !== null && chunk.highlight_end > chunk.anchor}
+        bind:this={marker}><span class="jump-start" bind:this={jumpStart} aria-hidden="true"></span>{@render codePieces(chunk, chunk.anchor, markEnd)}</mark>{@render codePieces(chunk, markEnd, chunk.text.length)}
+    {/key}
+  {:else if chunk.highlight_end}
+    <mark class="range">{@render codePieces(chunk, 0, chunk.highlight_end)}</mark>{@render codePieces(chunk, chunk.highlight_end, chunk.text.length)}
+  {:else}
+    {@render codePieces(chunk, 0, chunk.text.length)}
+  {/if}
+{/snippet}
 
 <main class="workbench" class:split={view === 'split' && loaded}>
   {#if failure}
@@ -167,20 +291,17 @@
         <div class="pane-head">
           <h2>JSON</h2>
           {#if source}<span>
-            {#if end !== undefined && end > source.end && sourcePosition === position}Selection continues · {/if}
-            Bytes {(source.start + 1).toLocaleString()}–{source.end.toLocaleString()} of {bytes.toLocaleString()}
+            {#if end !== undefined && end > sourceEnd && sourcePosition === position}Selection continues · {/if}
+            Bytes {((chunks[0]?.start ?? source.start) + 1).toLocaleString()}–{sourceEnd.toLocaleString()} of {bytes.toLocaleString()}
           </span>{/if}
         </div>
         {#if sourceError}
           <div class="empty" role="alert">{sourceError}</div>
         {:else if source}
-          {#key source}
-            <pre class="large-source" tabindex="-1"><code>{@render codePieces(source, 0, source.anchor)}<mark class:range={source.highlight_end !== null && source.highlight_end > source.anchor} bind:this={marker}><span class="jump-start" bind:this={jumpStart} aria-hidden="true"></span>{@render codePieces(source, source.anchor, markEnd)}</mark>{@render codePieces(source, markEnd, source.text.length)}</code></pre>
-          {/key}
-          <nav class="page-nav" aria-label="JSON pages">
-            <button type="button" disabled={Boolean(previousSourceUnavailable())} onclick={previousSource}>Previous</button>
-            <button type="button" disabled={Boolean(nextSourceUnavailable())} onclick={nextSource}>Next</button>
-          </nav>
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to scroll the JSON viewport.) -->
+          <div class="large-source virtual-scroll" role="region" aria-label="JSON text" tabindex="0" bind:this={sourceViewport} onwheel={(event) => void fillSource(Math.sign(event.deltaY))} onscroll={sourceScrolled}>
+            <pre><code>{#each chunks as chunk (chunk.start)}<span class="chunk-start" data-byte={chunk.start} aria-hidden="true"></span>{@render chunkText(chunk)}{/each}</code></pre>
+          </div>
         {:else}
           <div class="empty" role="status"><span class="busy">Reading source…</span></div>
         {/if}
@@ -218,12 +339,15 @@
               </button>
             {/if}
           </nav>
-          {#key page}
-            <div bind:this={structure} class="tree-scroll" aria-busy={paging} tabindex="-1">
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to scroll the Structure viewport.) -->
+          <div role="region" aria-label="Structure rows" bind:this={structure} bind:clientHeight={structureHeight} class="tree-scroll virtual-scroll"
+            aria-busy={paging} tabindex="0" onscroll={() => { if (!paging) { refreshRows(); remember('scrollRow', rows.top); } }}>
               {#if page.rows.length === 0}
                 <div class="leaf-value"><code>{page.scope.preview}</code></div>
               {:else}
-                {#each page.rows as row (row.id)}
+                <div aria-hidden="true" style:height={rows.before + 'px'}></div>
+                {#each rows.rows as row, i (rows.first + i)}
+                  {#if row}
                   {@const marked = match?.node === row.id || isShown(row)}
                   {@const label = row.label || 'empty key'}
                   <div class="large-row" class:matched={marked} data-node={row.id} aria-current={marked ? 'true' : undefined}>
@@ -244,15 +368,13 @@
                       </button>
                     {/if}
                   </div>
+                  {:else}<div class="large-row" aria-hidden="true"></div>{/if}
                 {/each}
+                <div aria-hidden="true" style:height={rows.after + 'px'}></div>
               {/if}
-            </div>
-          {/key}
-          {#if page.scope.children > page.rows.length || page.offset > 0}
-            <nav class="page-nav" aria-label="Structure pages">
-              <button type="button" disabled={Boolean(previousBranchUnavailable())} onclick={previousBranch}>Previous</button>
-              <span>{(page.offset + 1).toLocaleString()}–{(page.offset + page.rows.length).toLocaleString()}</span>
-              <button type="button" disabled={Boolean(nextBranchUnavailable())} onclick={nextBranch}>Next</button>
+          </div>
+          {#if page.scope.children > 0}
+            <nav class="page-nav" aria-label="Structure navigation">
               <form onsubmit={goToChild}>
                 <input bind:this={rowInput} type="number" name="child" min="1" max={page.scope.children}
                   placeholder="Row" aria-label="Go to row number" required />
@@ -270,6 +392,8 @@
 
 <style>
   .large-source { flex: 1; min-height: 0; margin: 0; padding: 12px 16px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.72 var(--mono); }
+  .large-source pre { margin: 0; font: inherit; white-space: inherit; overflow-wrap: inherit; }
+  .chunk-start { display: inline-block; width: 0; }
   mark { background: var(--highlight); color: inherit; }
   mark.range { box-shadow: inset 0 -1px var(--accent); }
   .jump-start { display: inline-block; width: 0; height: 1em; vertical-align: text-bottom; }
@@ -285,7 +409,7 @@
   .page-nav form { display: flex; gap: 4px; margin-left: auto; }
   .page-nav input { width: 70px; border: 1px solid var(--edge); border-radius: var(--radius); padding: 3px 5px; background: var(--source); color: var(--text); }
   .leaf-value { padding: 12px; }
-  .large-row { position: relative; min-height: 32px; }
+  .large-row { position: relative; height: 36px; }
   .matched { background: var(--selection); }
   .row-reveal { display: flex; align-items: center; flex: 1; gap: 8px; min-width: 0; border: 0; padding: 0; white-space: nowrap; }
   .row-reveal:not(:disabled):hover { background: transparent; }

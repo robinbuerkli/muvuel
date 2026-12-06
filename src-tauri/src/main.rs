@@ -268,10 +268,23 @@ fn large_source(
     id: u32,
     position: usize,
     end: Option<usize>,
+    formatted: Option<bool>,
     files: State<'_, LargeFiles>,
 ) -> Result<SourcePage, String> {
     let document = files.get(id).ok_or("The file has not finished loading.")?;
-    Ok(document.source_range(position, end))
+    if formatted.unwrap_or(false) {
+        document.formatted_source_range(position, end)
+    } else {
+        Ok(document.source_range(position, end))
+    }
+}
+
+#[tauri::command]
+async fn prepare_format(id: u32, files: State<'_, LargeFiles>) -> Result<(), String> {
+    let document = files.get(id).ok_or("The file has not finished loading.")?;
+    tauri::async_runtime::spawn_blocking(move || document.prepare_format())
+        .await
+        .map_err(|_| "Preparing the preview was interrupted.")?
 }
 
 #[tauri::command]
@@ -467,6 +480,7 @@ fn main() {
             restore_large,
             large_page,
             large_source,
+            prepare_format,
             close_large,
             format_draft,
             export_formatted,

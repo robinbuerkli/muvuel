@@ -1,7 +1,8 @@
+use super::formatter::Layout;
 use super::{Diagnostic, Ranged, Value, strict_ast, validate_whitespace};
 use jsonc_parser::{Scanner, tokens::Token};
 use serde::Serialize;
-use std::{collections::HashSet, mem::size_of};
+use std::{collections::HashSet, mem::size_of, sync::OnceLock};
 
 mod decimal;
 mod find;
@@ -16,6 +17,7 @@ const PAGE_BYTES: usize = 8 * 1024;
 pub struct PagedJson {
     source: String,
     index: Result<Index, Diagnostic>,
+    layout: OnceLock<Result<Vec<(Layout, bool)>, String>>,
 }
 
 #[derive(Default)]
@@ -88,12 +90,18 @@ pub struct SourcePage {
     anchor: usize,
     highlight_end: Option<usize>,
     tokens: Vec<(usize, usize, &'static str)>,
+    previous: Option<usize>,
+    next: Option<usize>,
 }
 
 impl PagedJson {
     pub fn new(source: String) -> Self {
         let index = Index::build(&source);
-        Self { source, index }
+        Self {
+            source,
+            index,
+            layout: OnceLock::new(),
+        }
     }
 
     pub fn retained_bytes(&self) -> usize {
@@ -101,12 +109,94 @@ impl PagedJson {
             index.entries.capacity() * size_of::<Entry>()
                 + index.children.capacity() * size_of::<u32>()
         });
-        self.source.capacity() + index
+        let checkpoints = self.source.len().div_ceil(PAGE_BYTES) * size_of::<(Layout, bool)>();
+        self.source.capacity() + index + checkpoints
     }
 
     pub fn write_formatted(&self, output: impl std::io::Write) -> Result<(), String> {
         self.index.as_ref().map_err(|error| error.message.clone())?;
         super::formatter::format_copy(&self.source, output)
+    }
+
+    pub fn prepare_format(&self) -> Result<(), String> {
+        self.index.as_ref().map_err(|error| error.message.clone())?;
+        self.layout
+            .get_or_init(|| {
+                let mut checkpoint = Layout::default();
+                let mut pages = Vec::with_capacity(self.source.len().div_ceil(PAGE_BYTES));
+                for offset in (0..self.source.len()).step_by(PAGE_BYTES) {
+                    let before = checkpoint;
+                    let mut visible = false;
+                    let start = self.source.ceil_char_boundary(offset);
+                    let end = self
+                        .source
+                        .ceil_char_boundary((offset + PAGE_BYTES).min(self.source.len()));
+                    for byte in self.source.as_bytes()[start..end].iter().copied() {
+                        visible |= checkpoint.advance(byte)?.is_some();
+                    }
+                    pages.push((before, visible));
+                }
+                Ok(pages)
+            })
+            .as_ref()
+            .map(|_| ())
+            .map_err(Clone::clone)
+    }
+
+    pub fn formatted_source_range(
+        &self,
+        position: usize,
+        end: Option<usize>,
+    ) -> Result<SourcePage, String> {
+        let pages = self
+            .layout
+            .get()
+            .and_then(|result| result.as_ref().ok())
+            .ok_or("Preview is still preparing.")?;
+        let mut page = self.source_range(position, end);
+        let index = (position.min(self.source.len().saturating_sub(1))) / PAGE_BYTES;
+        let mut layout = pages[index].0;
+        page.previous = pages[..index]
+            .iter()
+            .rposition(|(_, visible)| *visible)
+            .map(|i| i * PAGE_BYTES);
+        page.next = pages[index + 1..]
+            .iter()
+            .position(|(_, visible)| *visible)
+            .map(|i| (index + 1 + i) * PAGE_BYTES);
+        let mut starts = Vec::with_capacity(PAGE_BYTES + 2);
+        let mut ends = Vec::with_capacity(PAGE_BYTES + 2);
+        let mut output = String::with_capacity(page.text.len());
+        let mut offset = 0;
+        for ch in page.text.chars() {
+            let before = offset;
+            let first = ch.encode_utf8(&mut [0; 4]).as_bytes()[0];
+            let units = ch.len_utf16();
+            if let Some((gap, indent)) = layout.advance(first)? {
+                output.push_str(gap);
+                output.extend(std::iter::repeat_n(' ', indent));
+                offset += gap.len() + indent;
+                starts.extend(std::iter::repeat_n(offset, units));
+                output.push(ch);
+                offset += units;
+            } else {
+                starts.push(offset);
+            }
+            ends.extend(std::iter::repeat_n(before, units));
+        }
+        starts.push(offset);
+        ends.push(offset);
+        page.anchor = starts[page.anchor];
+        page.highlight_end = page.highlight_end.map(|end| ends[end].max(page.anchor));
+        for (start, end, _) in &mut page.tokens {
+            *start = starts[*start];
+            *end = ends[*end];
+        }
+        if page.next.is_none() && !output.is_empty() {
+            output.push('\n');
+        }
+        page.text = output;
+        Ok(page)
     }
 
     pub fn page(&self, scope: u32, offset: usize) -> Result<Page, &Diagnostic> {
@@ -126,7 +216,7 @@ impl PagedJson {
         Ok(Page {
             scope: index.row(scope, &self.source),
             parent: (entry.parent != u32::MAX).then_some(entry.parent),
-            parent_offset: entry.position as usize / PAGE_ROWS * PAGE_ROWS,
+            parent_offset: entry.position as usize,
             offset,
             rows,
         })
@@ -149,6 +239,8 @@ impl PagedJson {
             text: self.source[start..end].into(),
             start,
             end,
+            previous: offset.checked_sub(PAGE_BYTES),
+            next: (end < len).then_some(end),
             anchor: self.source[start..position].encode_utf16().count(),
             highlight_end: highlight_end.map(|last| {
                 let last = self.source.ceil_char_boundary(last.clamp(position, end));
@@ -390,6 +482,36 @@ mod tests {
                 (r#""ok""#.into(), "key"),
                 ("true".into(), "literal")
             ]
+        );
+    }
+
+    #[test]
+    fn formatted_pages_match_export_and_keep_original_spans() {
+        let original = format!(
+            r#"{{"long":"{}\\🚀","space":{}{{"n":1.2300e+2,"ok":true}}}}"#,
+            "x".repeat(PAGE_BYTES - 10),
+            " ".repeat(2 * PAGE_BYTES)
+        );
+        let document = PagedJson::new(original.clone());
+        document.prepare_format().unwrap();
+        let mut rendered = String::new();
+        let mut position = Some(0);
+        while let Some(start) = position {
+            let page = document.formatted_source_range(start, None).unwrap();
+            rendered.push_str(&page.text);
+            position = page.next;
+        }
+        let mut expected = Vec::new();
+        document.write_formatted(&mut expected).unwrap();
+        assert_eq!(rendered.as_bytes(), expected);
+
+        let start = original.find(r#""n""#).unwrap();
+        let end = start + r#""n":1.2300e+2"#.len();
+        let page = document.formatted_source_range(start, Some(end)).unwrap();
+        let text: Vec<_> = page.text.encode_utf16().collect();
+        assert_eq!(
+            String::from_utf16(&text[page.anchor..page.highlight_end.unwrap()]).unwrap(),
+            r#""n": 1.2300e+2"#
         );
     }
 }

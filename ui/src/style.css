@@ -147,7 +147,11 @@ h2 { font-size: 12px; }
 .record-controls input { width: 125px; }
 .active-filters button { max-width: 290px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .records-scroll { flex: 1; min-height: 84px; overflow: auto; background: var(--source); }
-.records-scroll table { width: 100%; border-spacing: 0; text-align: left; font: 12px var(--mono); }
+.virtual-scroll { overflow-anchor: none; }
+.records-scroll table { width: 100%; table-layout: fixed; border-spacing: 0; text-align: left; font: 12px var(--mono); }
+.records-scroll th:first-child { width: 80px; }
+.records-scroll tbody tr:not(.record-space) { height: 34px; }
+.records-scroll .record-space td { padding: 0; border: 0; }
 .records-scroll thead { position: sticky; top: 0; z-index: 1; background: var(--panel); }
 .records-scroll th, .records-scroll td { border-bottom: 1px solid var(--line); padding: 2px 6px; text-align: left; }
 .records-scroll :is(th, td) button { display: block; border: 0; max-width: 220px; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }

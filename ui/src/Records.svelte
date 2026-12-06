@@ -25,6 +25,7 @@
   import { onDestroy, tick, untrack } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { analyze } from './analysis';
+  import { RowWindow } from './row-window.svelte';
 
   type Span = [number, number];
   type RecordPage = {
@@ -94,7 +95,9 @@
   let fields = $state.raw<string[][]>([]);
   let token = $state<number>();
   let pending = $state(false);
-  let paging = $state(false);
+  const rows = new RowWindow<RecordPage['rows'][number]>(50, 34);
+  let viewport = $state<HTMLDivElement>();
+  let viewportHeight = $state(0);
   let transfer = $state('');
   let message = $state('');
   let queryJob: ReturnType<typeof analyze<RecordPage>> | undefined;
@@ -120,7 +123,7 @@
     transferJob = undefined;
     transfer = '';
     pending = false;
-    paging = false;
+    rows.reset();
     result = undefined;
     if (token !== undefined) void invoke('release_table', { id, token }).catch(() => {});
     token = undefined;
@@ -154,6 +157,7 @@
         result = page;
         fields = page.fields;
         token = job.job;
+        rows.reset(page.offset, page.rows, page.total);
       } else {
         message = 'Table query cancelled';
       }
@@ -167,17 +171,24 @@
     }
   }
 
-  async function page(offset: number) {
-    if (token === undefined || paging || !result) return;
+  function refreshRows() {
+    if (token === undefined || !result || !viewport) return;
     const current = token;
-    paging = true;
-    try {
-      const next = await invoke<RecordPage>('record_page', { id, token: current, offset });
-      if (token === current) result = next;
-    } catch (error) {
-      if (token === current) message = String(error);
-    } finally {
-      if (token === current) paging = false;
+    rows.update(viewport, result.total, async (offset) =>
+      (await invoke<RecordPage>('record_page', { id, token: current, offset })).rows,
+      (error) => { message = String(error); });
+  }
+
+  $effect(() => {
+    if (viewport && viewportHeight > 0 && result && token !== undefined) untrack(refreshRows);
+  });
+
+  function goToRecord(event: SubmitEvent) {
+    event.preventDefault();
+    const row = Number(new FormData(event.currentTarget as HTMLFormElement).get('row'));
+    if (viewport && result && row > 0) {
+      rows.seek(viewport, row - 1, result.total);
+      refreshRows();
     }
   }
 
@@ -346,9 +357,11 @@
       </form>
     </div>
     {#if result}
-      <div class="records-scroll" aria-busy={paging}>
-        <table aria-label="Matching records">
-          <thead><tr><th scope="col">Index</th>
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to scroll the Records viewport.) -->
+      <div class="records-scroll virtual-scroll" role="region" aria-label="Matching records viewport" tabindex="0"
+        bind:this={viewport} bind:clientHeight={viewportHeight} onscroll={refreshRows}>
+        <table aria-label="Matching records" aria-rowcount={result.total + 1} style:min-width={80 + result.columns.length * 160 + 'px'}>
+          <thead><tr aria-rowindex="1"><th scope="col">Index</th>
             {#each result.columns as column (pointer(column))}
               {@const sort = query.sort && pointer(query.sort.field) === pointer(column) ? query.sort : undefined}
               <th scope="col" aria-sort={sort ? (sort.descending ? 'descending' : 'ascending') : undefined}>
@@ -359,8 +372,10 @@
             {/each}
           </tr></thead>
           <tbody>
-            {#each result.rows as row (row.index)}
-              <tr><th scope="row"><button type="button" aria-label={'Show record ' + row.index} onclick={() => reveal(...row.span)}>{row.index}</button></th>
+            <tr aria-hidden="true" class="record-space"><td colspan={result.columns.length + 1} style:height={rows.before + 'px'}></td></tr>
+            {#each rows.rows as row, i (rows.first + i)}
+              {#if row}
+              <tr aria-rowindex={rows.first + i + 2}><th scope="row"><button type="button" aria-label={'Show record ' + row.index} onclick={() => reveal(...row.span)}>{row.index}</button></th>
                 {#each row.cells as cell}
                   <td>
                     {#if cell.span}
@@ -372,18 +387,17 @@
                   </td>
                 {/each}
               </tr>
+              {:else}<tr aria-hidden="true"><td colspan={result.columns.length + 1}></td></tr>{/if}
             {/each}
+            <tr aria-hidden="true" class="record-space"><td colspan={result.columns.length + 1} style:height={rows.after + 'px'}></td></tr>
           </tbody>
         </table>
       </div>
-      {#if result.total > result.rows.length}
-        {@const offset = result.offset}
-        {@const end = offset + result.rows.length}
-        <nav class="analysis-toolbar record-pages" aria-label="Record pages">
-          <button type="button" disabled={offset === 0 || paging} onclick={() => page(offset - 50)}>Previous</button>
-          <span>{offset + 1}–{end} of {result.total.toLocaleString()}</span>
-          <button type="button" disabled={end >= result.total || paging} onclick={() => page(end)}>Next</button>
-        </nav>
+      {#if result.total > 0}
+        <form class="analysis-toolbar record-pages" aria-label="Record navigation" onsubmit={goToRecord}>
+          <input type="number" name="row" min="1" max={result.total} placeholder="Row" aria-label="Go to record row" required />
+          <button type="submit">Go</button>
+        </form>
       {/if}
     {/if}
     {#if !pending && !result && ready}
