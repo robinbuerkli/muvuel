@@ -11,7 +11,7 @@ npm ci
 npm run desktop -- dev
 ```
 
-Paste into the focused editor, open or drop a UTF-8 file, or use **Try an example**. Select a tree row to see its JSON Pointer. **Show in source** reveals the exact value in the editor. Command or Control with O opens a file, T starts a new tab, and S exports the draft.
+Paste into the focused editor, open or drop a UTF-8 file, or use **Try an example**. The two icons beside the document tabs show or hide **Source** and **Structure**. Select a tree row to see its JSON Pointer. **Show in source** reveals the exact value in the editor. Command or Control with O opens a file, T starts a new tab, and S exports the draft.
 
 Use **Format JSON** to indent a draft with two spaces and undo it like any edit. For a read-only file, use **Save formatted copy**. Formatting preserves key order, duplicate keys, number spellings, and string escapes.
 
@@ -39,6 +39,6 @@ npm run bench:navigation -- /path/to/usgs-earthquakes-20000.json
 npm run bench:navigation -- /path/to/json-sample-100mb.json
 ```
 
-It reports initial open time and p50 and p95 in milliseconds from a scripted interaction to the WebKit frame after the expected UI state appears. Each action has 20 measured trials after warmup. Both fixtures exercise branch navigation, source jumps, tab switches, and a source jump during a second import. The large array also exercises structure scrolling and paging. The large string exercises source scrolling and paging. Compare the results with the provisional 50 ms p95 navigation target. Packaged release builds and physical display latency need their own measurements.
+It reports initial open time and p50 and p95 in milliseconds from a scripted interaction to the WebKit frame after the expected UI state appears. Each action has 20 measured trials after warmup. Both fixtures exercise branch navigation, opening and closing the Source pane, source jumps, tab switches, and a source jump during a second import. The large array also exercises structure scrolling and paging. The large string exercises source scrolling and paging. Compare the results with the provisional 50 ms p95 navigation target. Packaged release builds and physical display latency need their own measurements.
 
 Code is available under either [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
