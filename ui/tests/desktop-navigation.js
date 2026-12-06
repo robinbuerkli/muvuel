@@ -12,7 +12,7 @@ const tree = () => find('section[aria-label="Read-only structure"] .tree-scroll'
 const marker = () => find('section[aria-label="Read-only JSON"] mark');
 const source = () => find('section[aria-label="Read-only JSON"] pre');
 const tabs = () => [...document.querySelectorAll('.document-tab')];
-const branch = () => find('nav[aria-label="Current branch"] code')?.textContent;
+const branch = () => find('nav[aria-label="Current branch"] .branch-name')?.textContent.trim();
 const inBranch = (name) => branch() === name && tree()?.getAttribute('aria-busy') === 'false';
 const sourcePane = () => find('button[aria-label="JSON pane"]');
 const paletteInput = () => find('dialog[open] input[role="combobox"]');
@@ -82,9 +82,13 @@ async function benchmark() {
   const firstOpenMs = await measure(() => open().click(), () => inBranch('root'), 'the indexed fixture');
   const fixture = tabs()[1].querySelector('.tab-label');
   fixture.closest('.document-tab').scrollIntoView({ block: 'nearest' });
-  const wide = Boolean(find('button.node-label[title="features"]'));
+  const wide = Boolean(find('button[aria-label="Open children of features"]'));
   if (wide) {
-    const type = find('button[aria-label="Show type in JSON"]');
+    const type = find('.row-reveal[title="Show type in JSON"]');
+    const { right, top, height } = type.closest('.large-row').getBoundingClientRect();
+    if (document.elementFromPoint(right - 4, top + height / 2)?.closest('button') !== type) {
+      throw new Error('The row action did not cover the space beside the value.');
+    }
     type.click();
     await until(() => marker()?.querySelector('.json-key')?.textContent === '"type"' &&
       marker()?.querySelector('.json-string')?.textContent === '"FeatureCollection"', 'the highlighted GeoJSON entry');
@@ -94,10 +98,18 @@ async function benchmark() {
     await until(() => !source(), 'structure only');
   }
   const container = wide ? 'features' : 'records';
-  const array = find(`button.node-label[title="${container}"]`);
+  const array = find(`button[aria-label="Open children of ${container}"]`);
   if (!array) throw new Error('Choose the USGS fixture or the 100 MiB records fixture.');
+  const records = find(`button[aria-label="Open records table for ${container}"]`);
+  for (const control of [array, records]) {
+    const { x, y, width, height } = control.getBoundingClientRect();
+    if (document.elementFromPoint(x + width / 2, y + height / 2)?.closest('button') !== control) {
+      throw new Error('The row action obscured a Structure control.');
+    }
+  }
   array.click();
   await until(() => inBranch(container), 'the records array');
+  if (source()) throw new Error('Opening a branch unexpectedly revealed JSON.');
 
   const results = [];
   function scroll(viewport, index) {
@@ -108,7 +120,7 @@ async function benchmark() {
 
   results.push(await sample('Open record or return to parent', (index) => {
     const back = index % 2 === 1;
-    const button = back ? find('nav[aria-label="Current branch"] button') : find('.large-row button.node-label[title="0"]');
+    const button = back ? find('nav[aria-label="Current branch"] button') : find('.large-row button[aria-label="Open children of 0"]');
     return measure(() => button.click(), () => inBranch(back ? container : '0'), 'the requested branch');
   }));
   if (wide) {
@@ -120,7 +132,7 @@ async function benchmark() {
       const buttons = find('nav[aria-label="Structure pages"]').querySelectorAll('button');
       const back = index % 2 === 1;
       return measure(() => buttons[back ? 0 : 1].click(), () => inBranch(container) &&
-        find('.large-row .node-label')?.title === (back ? '0' : '200'), 'the requested record page');
+        find('.large-row .node-label')?.textContent === (back ? '0' : '200'), 'the requested record page');
     }));
   }
   const browseBranch = branch();
@@ -147,7 +159,7 @@ async function benchmark() {
   let nextSourceRow = 0;
   async function jump() {
     const previous = marker();
-    const rows = tree().querySelectorAll('.row-source');
+    const rows = tree().querySelectorAll('.row-reveal');
     const row = rows[nextSourceRow];
     nextSourceRow = 1 - nextSourceRow;
     return measure(() => row.click(), () => marker() && marker() !== previous, 'the source highlight');
@@ -208,7 +220,7 @@ async function benchmarkAnalysis() {
   let nextRow = 0;
   const jump = async (workload) => {
     const previous = marker();
-    const row = tree().querySelectorAll('.row-source')[nextRow];
+    const row = tree().querySelectorAll('.row-reveal')[nextRow];
     nextRow = 1 - nextRow;
     return measure(() => row.click(), () => marker() && marker() !== previous, 'a source jump during ' + workload);
   };
@@ -223,7 +235,7 @@ async function benchmarkAnalysis() {
   submitFind('muvuel-bench-rare');
   await until(() => findStatus().includes('1 of 1') && marker()?.textContent === 'muvuel-bench-rare', 'a rare match outside the initial source page');
   if (wide) {
-    await until(() => inBranch('99999') && tree().querySelector('[aria-current="true"] .node-label')?.title === 'text',
+    await until(() => inBranch('99999') && tree().querySelector('[aria-current="true"] .node-label')?.textContent === 'text',
       'highlighted read-only Find result in Structure');
     containingTable().click();
     await until(() => recordStatus().includes('100,000'), 'the containing table from the read-only match');
@@ -322,12 +334,19 @@ async function benchmarkAnalysis() {
     return view.state.sliceDoc(from, to);
   };
   await until(() => findStatus().includes('1 of 2') && selected() === 's\\u006eow', 'decoded draft Find range');
-  await until(() => find('[role="treeitem"][aria-selected="true"] .node-label')?.title === '🚀',
+  await until(() => find('[role="treeitem"][aria-selected="true"] .node-label')?.textContent === '🚀',
     'selected Find result inside a collapsed record');
   key(find('.find-bar input'), 'Enter', { shiftKey: true });
   await until(() => findStatus().includes('2 of 2') && selected() === 'snow', 'wrapped previous draft match');
-  [...find('.inspector-actions').querySelectorAll('button')].find((button) => button.textContent.trim() === 'Show in JSON').click();
+  const draftTree = find('[role="tree"]');
+  draftTree.focus();
+  key(draftTree, ' ');
+  await until(() => selected() === '"🚀":"s\\u006eow snow"', 'keyboard reveal of the editable entry');
+  key(find('.find-bar input'), 'Enter');
+  await until(() => selected() === 's\\u006eow', 'next editable Find result');
+  find('[role="treeitem"][aria-selected="true"]').click();
   await until(() => selected() === '"🚀":"s\\u006eow snow"', 'selected editable JSON entry including its key');
+  if (document.activeElement !== draftTree) throw new Error('Revealing JSON moved focus out of Structure.');
   containingTable().click();
   await until(() => recordStatus().includes('1 row'), 'the containing table from the draft match');
   const divider = find('[role="separator"][aria-label="Resize records table"]');

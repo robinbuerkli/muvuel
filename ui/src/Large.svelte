@@ -21,7 +21,7 @@
     ready: (id: number) => Promise<void>;
     browse: (scope: number, offset: number) => void;
     locate: (position: number) => void;
-    jump: (start: number, end: number) => void;
+    jump: (start: number, end: number, node?: number) => void;
     records: (scope: number) => void;
   } = $props();
 
@@ -64,7 +64,7 @@
 
   function showRow(row: Row) {
     if (sourcePosition === row.start && position === row.start && end === row.end) scrollToJump();
-    jump(row.start, row.end);
+    jump(row.start, row.end, row.id);
   }
 
   function isShown(row: Row) { return showSource && position === row.start && end === row.end; }
@@ -205,8 +205,10 @@
             {#if page.parent !== null}
               <button type="button" disabled={Boolean(parentUnavailable())} onclick={goToParent}>Parent</button>
             {/if}
-            <code class:matched={match?.node === page.scope.id || isShown(page.scope)} title={page.scope.label}>{page.scope.label}</code>
-            <button type="button" disabled={Boolean(branchUnavailable())} onclick={showBranch}>Show in JSON</button>
+            <button type="button" class="branch-name" class:matched={match?.node === page.scope.id || isShown(page.scope)}
+              title={`Show ${page.scope.label || 'empty key'} in JSON`} disabled={Boolean(branchUnavailable())} onclick={showBranch}>
+              {page.scope.label || '""'}
+            </button>
             {#if recordTarget !== undefined}
               {@const array = recordTarget}
               {@const label = array === scope || array === match?.node ? 'Open records table' : 'Open containing records table'}
@@ -223,22 +225,24 @@
               {:else}
                 {#each page.rows as row (row.id)}
                   {@const marked = match?.node === row.id || isShown(row)}
+                  {@const label = row.label || 'empty key'}
                   <div class="large-row" class:matched={marked} data-node={row.id} aria-current={marked ? 'true' : undefined}>
                     {#if row.children > 0}
-                      <button type="button" class="node-label" title={row.label} disabled={paging}
-                        onclick={() => browse(row.id, 0)}>› {row.label || '""'}</button>
+                      <button type="button" class="branch" title={`Open children of ${label}`} aria-label={`Open children of ${label}`} disabled={paging}
+                        onclick={() => browse(row.id, 0)}>›</button>
                     {:else}
-                      <span class="node-label" title={row.label}>{row.label || '""'}</span>
+                      <span class="leaf" aria-hidden="true">·</span>
                     {/if}
-                    <span class={`node-value ${row.kind}`} title={row.preview}>{row.preview}</span>
-                    {#if row.duplicate}<span class="duplicate">duplicate</span>{/if}
+                    <button type="button" class="row-reveal" title={`Show ${label} in JSON`} disabled={paging} onclick={() => showRow(row)}>
+                      <span class="node-label">{row.label || '""'}</span>
+                      <span class={`node-value ${row.kind}`}>{row.preview}</span>
+                      {#if row.duplicate}<span class="duplicate">duplicate</span>{/if}
+                    </button>
                     {#if row.kind === 'array'}
-                      {@const label = 'Open records table for ' + (row.label || 'empty key')}
-                      <button type="button" class="icon-button" aria-label={label} title={label} onclick={() => records(row.id)}>
+                      <button type="button" class="icon-button" aria-label={`Open records table for ${label}`} title={`Open records table for ${label}`} onclick={() => records(row.id)}>
                         <span class="table-icon" aria-hidden="true"></span>
                       </button>
                     {/if}
-                    <button type="button" class="row-source" aria-label={`Show ${row.label || 'empty key'} in JSON`} onclick={() => showRow(row)}>JSON</button>
                   </div>
                 {/each}
               {/if}
@@ -275,13 +279,16 @@
   .large-source :global(.json-literal) { color: var(--literal); }
   .page-nav, .large-row { display: flex; align-items: center; gap: 8px; padding: 4px 12px; }
   .page-nav { min-height: 40px; border-top: 1px solid var(--line); }
-  .page-nav code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .page-nav span, .leaf-value, .large-row { font: 12px var(--mono); }
+  .branch-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .page-nav span, .branch-name, .leaf-value, .large-row { font: 12px var(--mono); }
   .page-nav { flex-wrap: wrap; }
   .page-nav form { display: flex; gap: 4px; margin-left: auto; }
   .page-nav input { width: 70px; border: 1px solid var(--edge); border-radius: var(--radius); padding: 3px 5px; background: var(--source); color: var(--text); }
   .leaf-value { padding: 12px; }
-  .large-row { min-height: 32px; }
+  .large-row { position: relative; min-height: 32px; }
   .matched { background: var(--selection); }
-  .row-source { margin-left: auto; }
+  .row-reveal { display: flex; align-items: center; flex: 1; gap: 8px; min-width: 0; border: 0; padding: 0; white-space: nowrap; }
+  .row-reveal:not(:disabled):hover { background: transparent; }
+  .row-reveal::after { content: ''; position: absolute; inset: 0; }
+  .large-row > :is(.branch, .icon-button) { position: relative; z-index: 1; flex: none; }
 </style>

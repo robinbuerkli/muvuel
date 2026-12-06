@@ -189,7 +189,8 @@ h1 { color: var(--text); font-size: 14px; }
 .source-editor .cm-lineNumbers .cm-gutterElement { padding: 0 10px; }
 .source-editor .cm-line { padding-inline-start: 12px; }
 .source-editor .cm-activeLine, .source-editor .cm-activeLineGutter { background: var(--active-line); }
-.source-editor .cm-selectionBackground, .source-editor .cm-focused > .cm-scroller .cm-selectionLayer .cm-selectionBackground { background: var(--highlight); }
+.source-editor .cm-editor .cm-selectionBackground,
+.source-editor .cm-editor.cm-focused > .cm-scroller .cm-selectionLayer .cm-selectionBackground { background: var(--highlight); }
 .diagnostic { border: 0; border-radius: 0; white-space: normal; text-align: start; color: var(--danger); background: var(--danger-bg); }
 .diagnostic:not(:disabled):hover { background: var(--danger-bg); text-decoration: underline; }
 
@@ -212,8 +213,6 @@ h1 { color: var(--text); font-size: 14px; }
 .inspector code { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
 .inspector-actions { flex-wrap: wrap; }
 .inspector-actions button { font-size: 12px; }
-.inspector-actions button:first-child { background: var(--source); }
-.inspector-actions button:first-child:not(:disabled):hover { background: var(--hover); }
 .empty { min-height: 0; flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 8px; padding: 16px; color: var(--subtle); }
 .empty p { font-size: 14px; color: var(--text); font-weight: 550; margin: 0; }
 .guide { justify-content: start; align-items: start; padding: 32px 24px; }

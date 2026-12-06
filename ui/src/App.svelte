@@ -507,6 +507,11 @@
   }
 
   function showSelected() { if (selected) return jump(selected.entryStart, selected.end); }
+  function showNode(index: number) {
+    selectNode(index);
+    const node = nodes[index];
+    return jump(node.entryStart, node.end, false);
+  }
   function showDiagnostic() { if (diagnostic) return jump(diagnostic.offset); }
   function copyValue() { if (selected) return copy(active.source.slice(selected.start, selected.end)); }
   function copyPointer() { if (path !== null) return copy(path); }
@@ -709,7 +714,7 @@
           match={selectedMatch}
           browse={(scope, offset) => { foundNode = undefined; active.scope = scope; active.page = offset; changed(); }}
           locate={(position) => { highlight = undefined; active.cursor = position; changed(); }}
-          jump={revealRange}
+          jump={(start, end, node) => { if (selectedMatch?.node !== node) foundNode = undefined; revealRange(start, end); }}
           records={openRecords} />
       {/key}
     {:else}
@@ -730,14 +735,13 @@
           <div class="pane-head"><h2>Structure</h2>{#if nodes.length}<span>{nodes.length.toLocaleString()} values</span>{/if}</div>
           {#if nodes.length}
             {#key active.id}
-              <Tree bind:this={tree} {nodes} expanded={active.expanded} selected={active.selected} choose={selectNode} toggle={toggleNode} />
+              <Tree bind:this={tree} {nodes} expanded={active.expanded} selected={active.selected} choose={selectNode} toggle={toggleNode} showJson={showNode} />
             {/key}
             {#if selected}
               <div class="inspector">
                 <div><h2>Selected value</h2><span class={`type ${selected.kind}`}>{selected.kind}</span></div>
                 <code title={path ?? 'Duplicate keys make this pointer ambiguous'}>{path === null ? 'Ambiguous pointer' : path || '(root)'}</code>
                 <div class="inspector-actions">
-                  <button type="button" onclick={showSelected}>Show in JSON</button>
                   {#if recordScope() !== undefined}
                     {@const label = recordScope() === (active.selected ?? 0) ? 'Open records table' : 'Open containing records table'}
                     <button type="button" class="icon-button" aria-label={label} title={label} onclick={() => openRecords()}>

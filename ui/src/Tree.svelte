@@ -1,12 +1,13 @@
 <script lang="ts">
   import { visibleRows, type Node } from './tree';
 
-  let { nodes, expanded, selected, choose, toggle }: {
+  let { nodes, expanded, selected, choose, toggle, showJson }: {
     nodes: readonly Node[];
     expanded: readonly number[];
     selected: number | null;
     choose: (index: number) => void;
     toggle: (index: number) => void;
+    showJson: (index: number) => void;
   } = $props();
 
   const rowHeight = 32;
@@ -46,14 +47,19 @@
         if (node.children && expanded.includes(active)) toggle(active);
         else if (node.parent !== null) move(rows.indexOf(node.parent));
         break;
-      case 'Enter': if (node.children) toggle(active); break;
+      case 'Enter':
+        if (node.children) toggle(active);
+        else showJson(active);
+        break;
+      case ' ': showJson(active); break;
       default: return;
     }
     event.preventDefault();
   }
 </script>
 
-<div class="tree-scroll" role="tree" aria-label="JSON structure" tabindex="0"
+<span id="tree-reveal-help" hidden>Press Space to show the selected row in JSON.</span>
+<div class="tree-scroll" role="tree" aria-label="JSON structure" aria-describedby="tree-reveal-help" aria-keyshortcuts="Space" tabindex="0"
   aria-activedescendant={active !== undefined && shown.includes(active) ? `node-${active}` : undefined}
   bind:this={viewport} bind:clientHeight={height} onscroll={() => y = viewport.scrollTop} onkeydown={navigate}>
   <div style:height={`${rows.length * rowHeight}px`} class="tree-space">
@@ -62,19 +68,20 @@
         {@const node = nodes[index]}
         <div role="treeitem" id={`node-${index}`} aria-level={node.depth + 1} aria-selected={active === index}
           aria-expanded={node.children ? expanded.includes(index) : undefined}
-          class="tree-row" class:chosen={active === index} tabindex="-1"
+          class="tree-row" class:chosen={active === index} tabindex="-1" title={`Show ${node.label || 'empty key'} in JSON (Space)`}
           style:padding-left={`${12 + Math.min(node.depth, 24) * 17}px`}
-          onclick={() => { viewport.focus(); choose(index); }} onkeydown={undefined}>
+          onclick={() => { viewport.focus(); showJson(index); }} onkeydown={undefined}>
           {#if node.children}
             <button class="branch" type="button" aria-label={`${expanded.includes(index) ? 'Collapse' : 'Expand'} ${node.label}`}
+              title={expanded.includes(index) ? 'Collapse' : 'Expand'}
               tabindex="-1" onclick={(event) => { event.stopPropagation(); viewport.focus(); choose(index); toggle(index); }}>
               {expanded.includes(index) ? '⌄' : '›'}
             </button>
           {:else}
             <span class="leaf" aria-hidden="true">·</span>
           {/if}
-          <span class="node-label" title={node.label}>{node.label || '""'}</span>
-          <span class={`node-value ${node.kind}`} title={node.preview}>{node.preview}</span>
+          <span class="node-label">{node.label || '""'}</span>
+          <span class={`node-value ${node.kind}`}>{node.preview}</span>
           {#if node.duplicate}<span class="duplicate" title="Duplicate key">duplicate</span>{/if}
         </div>
       {/each}
