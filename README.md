@@ -2,9 +2,15 @@
 
 A fast, local-first JSON workbench for inspecting and formatting large payloads, with keyboard navigation and session restore. Muvuel (*moo-VWEL*) blends *mudar* (“to change”) and *vuelta* (“a turn”). Built with Rust, Tauri, and Svelte.
 
+![Muvuel showing example JSON beside its expandable structure tree, with the selected value’s JSON Pointer below.](docs/muvuel-screenshot.png)
+
 - Open JSON files up to 100 MiB. Edit drafts up to 1 MiB, or browse larger files in paged source and structure views.
 - Jump from a tree value to its source, copy its JSON Pointer, or format JSON while preserving key order, duplicate keys, and number spellings.
 - Resume your local workspace across launches. Open Commands with `⌘⇧P` or `Ctrl+Shift+P` to navigate and switch between system, light, and dark appearance.
+
+## Records table preview
+
+![Muvuel’s Records table showing five shipped orders filtered by status and sorted by total.](docs/muvuel-records.png)
 
 ## Downloads
 
