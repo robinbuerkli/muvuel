@@ -20,6 +20,9 @@
   const maxBytes = 1024 * 1024;
   const maxPasteBytes = 16 * maxBytes;
   const panes = [{ view: 'source', label: 'Source' }, { view: 'tree', label: 'Structure' }] as const;
+  const appearances = ['system', 'light', 'dark'] as const;
+  type Appearance = (typeof appearances)[number];
+  const appearanceKey = 'muvuel.appearance';
   const mac = /Mac/.test(navigator.platform);
   const mod = mac ? '⌘' : 'Ctrl+';
   const paletteShortcut = mac ? '⌘⇧P' : 'Ctrl+Shift+P';
@@ -47,6 +50,7 @@
   }
 
   let tabs = $state<Tab[]>([draft()]);
+  let appearance = $state(readAppearance());
   let activeId = $state(1);
   const active = $derived(tabs.find((tab) => tab.id === activeId)!);
   let ready = $state(false);
@@ -56,6 +60,7 @@
   let editor = $state<Source>();
   let tree = $state<Tree>();
   let largeView = $state<Large>();
+  let documents = $state<HTMLElement>();
   let palette: Palette;
   let dragging = $state(false);
   let opening = $state(false);
@@ -63,6 +68,39 @@
   let formatting = $state<number | null>(null);
   let closeFailed = $state(false);
   let closing = false;
+
+  function readAppearance(): Appearance {
+    try {
+      const saved = localStorage.getItem(appearanceKey);
+      if (saved === 'light' || saved === 'dark') return saved;
+    } catch { /* Use the system preference when storage is unavailable. */ }
+    return 'system';
+  }
+
+  $effect(() => {
+    const preference = appearance;
+    const scheme = matchMedia('(prefers-color-scheme: dark)');
+    const apply = () => {
+      document.documentElement.dataset.theme = preference === 'system' ? (scheme.matches ? 'dark' : 'light') : preference;
+    };
+    apply();
+    try { localStorage.setItem(appearanceKey, preference); }
+    catch { /* The theme still applies for this window. */ }
+    if (preference === 'system') {
+      scheme.addEventListener('change', apply);
+      return () => scheme.removeEventListener('change', apply);
+    }
+  });
+
+  $effect(() => {
+    const id = activeId;
+    const list = documents;
+    if (!ready || !list) return;
+    const frame = requestAnimationFrame(() => {
+      list.querySelector(`[data-tab="${id}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    });
+    return () => cancelAnimationFrame(frame);
+  });
 
   const inspections = new SvelteMap<number, { source: string; result: Inspection }>();
   const largeLoads = new Map<number, Promise<void>>();
@@ -456,6 +494,8 @@
         disabled: () => whenReady() ?? (active.view === view ? `${label} is the only visible pane.` : undefined), run: () => togglePane(view) }
     ]),
     { id: 'both-panes', label: 'Show Both Panes', aliases: ['split'], disabled: () => whenReady() ?? (active.view === 'split' ? 'Both panes are already visible.' : undefined), run: () => changeView('split') },
+    ...appearances.map((mode) => ({ id: `appearance-${mode}`, label: `${mode[0].toUpperCase()}${mode.slice(1)} Appearance`,
+      aliases: [`${mode} theme`], disabled: () => appearance === mode ? 'Already selected.' : undefined, run: () => { appearance = mode; } })),
     { id: 'show-source', label: 'Show Selected Value in Source', aliases: ['jump to source'], disabled: selectedRequired, run: showSelected },
     { id: 'diagnostic', label: 'Show Diagnostic', aliases: ['parse error'], disabled: () => diagnostic ? undefined : 'No draft diagnostic.', run: showDiagnostic },
     { id: 'copy-value', label: 'Copy JSON Value', aliases: ['copy value'], disabled: selectedRequired, run: copyValue },
@@ -492,118 +532,148 @@
   ondragleave={(event) => { if (!event.relatedTarget) dragging = false; }}
   ondrop={(event) => { event.preventDefault(); dragging = false; void importFile(event.dataTransfer?.files[0]); }} />
 
-<header class="topbar">
-  <div class="brand"><span class="mark" aria-hidden="true">&#123; &#125;</span><strong>Muvuel</strong></div>
-  <div class="actions">
-    <button type="button" disabled={Boolean(openDisabled())} title={openDisabled()} onclick={openFile}><span class:busy={opening}>{opening ? 'Opening…' : 'Open file'}</span><span class="shortcut">{mod}O</span></button>
-    <button type="button" disabled={Boolean(canAddTab())} title={canAddTab()} onclick={() => addTab()}>New tab<span class="shortcut">{mod}T</span></button>
-    <button type="button" aria-label="Command Palette" title={`Command Palette (${paletteShortcut})`} onclick={() => palette.open()}>
-      Commands<span class="shortcut">{paletteShortcut}</span>
-    </button>
-  </div>
-</header>
-
-<div class="document-bar">
-  <nav class="tabs" aria-label="Open documents">
-    {#each tabs as tab (tab.id)}
-      <div class="document-tab" class:current={activeId === tab.id}>
-        <button type="button" class="tab-label" title={tab.title} aria-current={activeId === tab.id ? 'page' : undefined}
-          onclick={() => switchTab(tab.id)} disabled={!ready}><span aria-hidden="true">&#123;&#125;</span>{tab.title}</button>
-        <button type="button" class="close" aria-label={`Close ${tab.title}`} onclick={() => closeTab(tab.id)} disabled={!ready}>×</button>
+<div class="app-shell">
+  <aside class="sidebar" aria-label="Workspace">
+    <div class="brand"><span class="mark" aria-hidden="true">&#123;&#125;</span><strong>Muvuel</strong></div>
+    <div class="workspace-actions">
+      <button class="open-file" type="button" aria-label="Open file" disabled={Boolean(openDisabled())} title={openDisabled() ?? `Open file (${mod}O)`} onclick={openFile}>
+        {#if !opening}<span class="folder-icon" aria-hidden="true"></span>{/if}
+        <span class:busy={opening}>{opening ? 'Opening…' : 'Open file'}</span><kbd>{mod}O</kbd>
+      </button>
+      <button class="commands-button" type="button" aria-label="Command Palette" title={`Command Palette (${paletteShortcut})`} onclick={() => palette.open()}>
+        <span class="search-icon" aria-hidden="true"></span><span class="commands-label">Commands</span><kbd>{paletteShortcut}</kbd>
+      </button>
+    </div>
+    <div class="documents">
+      <div class="documents-head">
+        <h2 id="documents-title">Open documents</h2>
+        <button class="icon-button add-tab" type="button" aria-label="New tab" disabled={Boolean(canAddTab())} title={canAddTab() ?? `New tab (${mod}T)`} onclick={() => addTab()}>+</button>
       </div>
-    {/each}
-  </nav>
+      <nav class="tabs" bind:this={documents} aria-labelledby="documents-title">
+        {#each tabs as tab (tab.id)}
+          <div class="document-tab" class:current={activeId === tab.id} data-tab={tab.id}>
+            <button type="button" class="tab-label" title={tab.title} aria-current={activeId === tab.id ? 'page' : undefined}
+              onclick={() => switchTab(tab.id)} disabled={!ready}><span class="file-symbol" aria-hidden="true">&#123;&#125;</span><span class="tab-name">{tab.title}</span></button>
+            <button type="button" class="icon-button close" aria-label={`Close ${tab.title}`} onclick={() => closeTab(tab.id)} disabled={!ready}>×</button>
+          </div>
+        {/each}
+      </nav>
+    </div>
+    <label class="appearance"><span>Appearance</span>
+      <select bind:value={appearance}>
+        <option value="system">System</option>
+        <option value="light">Light</option>
+        <option value="dark">Dark</option>
+      </select>
+    </label>
+  </aside>
 
-  <div class="document-tools">
-    <div class="actions">
-      {#if active.large}
-        <span class="read-only">Read-only · {(active.large.bytes / (1024 * 1024)).toFixed(1)} MiB</span>
-        <button type="button" disabled={Boolean(formatDisabled(true))} onclick={formatDocument}>
-          <span class:busy={formatting === active.id}>{formatting === active.id ? 'Saving formatted copy…' : 'Save formatted copy'}</span>
-        </button>
-      {:else}
-        <button type="button" disabled={Boolean(formatDisabled(false))} onclick={formatDocument}>
-          <span class:busy={formatting === active.id}>{formatting === active.id ? 'Formatting…' : 'Format JSON'}</span>
-        </button>
-        <button type="button" disabled={Boolean(exportDisabled())} onclick={exportDraft}>Export JSON</button>
+  <div class="workspace">
+    <header class="document-bar">
+      <div class="document-title">
+        <span class="file-symbol" aria-hidden="true">&#123;&#125;</span><h1 title={active.title}>{active.title}</h1>
+        {#if active.large}<span class="read-only">Read-only</span>{/if}
+      </div>
+      <div class="document-tools">
+        {#if active.large}
+          <button type="button" disabled={Boolean(formatDisabled(true))} onclick={formatDocument}>
+            <span class:busy={formatting === active.id}>{formatting === active.id ? 'Saving formatted copy…' : 'Save formatted copy'}</span>
+          </button>
+        {:else}
+          <button type="button" disabled={Boolean(formatDisabled(false))} onclick={formatDocument}>
+            <span class:busy={formatting === active.id}>{formatting === active.id ? 'Formatting…' : 'Format JSON'}</span>
+          </button>
+          <button type="button" disabled={Boolean(exportDisabled())} onclick={exportDraft}>Export JSON</button>
+        {/if}
+        <div class="pane-toggles" role="group" aria-label="Visible panes">
+          {#each panes as pane}
+            {@const onlyPane = active.view === pane.view}
+            <button class="icon-button" type="button" aria-label={`${pane.label} pane`} aria-pressed={onlyPane || active.view === 'split'}
+              aria-disabled={onlyPane} disabled={!ready}
+              title={onlyPane ? `${pane.label} is the only visible pane` : `${active.view === 'split' ? 'Hide' : 'Show'} ${pane.label.toLowerCase()}`}
+              onclick={() => togglePane(pane.view)}>
+              <span class={`pane-icon ${pane.view}-icon`} aria-hidden="true"></span>
+            </button>
+          {/each}
+        </div>
+      </div>
+    </header>
+
+    {#if error}
+      <div class="notice" role="alert"><span>{error}</span>
+        {#if status === 'Save failed'}<button type="button" onclick={retrySave}>Retry save</button>{/if}
+        {#if closeFailed}
+          <button type="button" onclick={() => getCurrentWindow().destroy()}>Quit without saving</button>
+        {/if}
+        <button type="button" aria-label="Dismiss message" onclick={() => { error = ''; closeFailed = false; }}>×</button>
+      </div>
+    {/if}
+
+    {#if active.large}
+      {#key active.id}
+        <Large bind:this={largeView} id={active.id} bytes={active.large.bytes} view={active.view} scope={active.scope ?? 0} offset={active.page ?? 0}
+          position={active.cursor} ready={loadLarge}
+          browse={(scope, offset) => { active.scope = scope; active.page = offset; changed(); }}
+          locate={(position) => { active.cursor = position; changed(); }}
+          jump={(position) => { active.cursor = position; if (active.view === 'tree') changeView('split'); else changed(); }} />
+      {/key}
+    {:else}
+    <main class="workbench" class:split={active.view === 'split'}>
+      <section class="pane source-pane" class:hidden={active.view === 'tree'} aria-label="Source" tabindex="-1">
+        <div class="pane-head"><h2>Source</h2><span>UTF-8</span></div>
+        {#if ready}
+          {#key active.id}
+            <Source bind:this={editor} source={active.source} cursor={active.cursor} onEdit={edit} canEdit={bytesFit} {maxBytes}
+              onMove={(cursor) => { if (cursor !== active.cursor) { active.cursor = cursor; changed(); } }} />
+          {/key}
+        {/if}
+        {#if diagnostic}<button type="button" class="diagnostic" onclick={showDiagnostic}>{diagnostic.message}</button>{/if}
+      </section>
+
+      {#if active.view !== 'source'}
+        <section class="pane structure-pane" aria-label="Structure" tabindex="-1">
+          <div class="pane-head"><h2>Structure</h2>{#if nodes.length}<span>{nodes.length.toLocaleString()} values</span>{/if}</div>
+          {#if nodes.length}
+            {#key active.id}
+              <Tree bind:this={tree} {nodes} expanded={active.expanded} selected={active.selected} choose={selectNode} toggle={toggleNode} />
+            {/key}
+            {#if selected}
+              <div class="inspector">
+                <div><h2>Selected value</h2><span class={`type ${selected.kind}`}>{selected.kind}</span></div>
+                <code title={path ?? 'Duplicate keys make this pointer ambiguous'}>{path === null ? 'Ambiguous pointer' : path || '(root)'}</code>
+                <div class="inspector-actions">
+                  <button type="button" onclick={showSelected}>Show in source</button>
+                  <button type="button" disabled={path === null} onclick={copyPointer}>Copy pointer</button>
+                  <button type="button" onclick={copyValue}>Copy value</button>
+                </div>
+              </div>
+            {/if}
+          {:else if diagnostic}
+            <div class="empty"><p>Structure unavailable</p><button type="button" onclick={showDiagnostic}>Show diagnostic</button></div>
+          {:else if ready && !hasDraftText}
+            <div class="empty guide">
+              <span class="empty-braces" aria-hidden="true">&#123; &#125;</span>
+              <p>No JSON to inspect</p>
+              <span>Paste into Source or open a JSON file.</span>
+              <button type="button" disabled={Boolean(canAddTab())} onclick={openExample}>Try an example</button>
+            </div>
+          {:else if ready}
+            <div class="empty" role="status"><span class="busy">Reading JSON…</span></div>
+          {/if}
+        </section>
       {/if}
-    </div>
-    <div class="pane-toggles" role="group" aria-label="Visible panes">
-      {#each panes as pane}
-        {@const onlyPane = active.view === pane.view}
-        <button type="button" aria-label={`${pane.label} pane`} aria-pressed={onlyPane || active.view === 'split'}
-          aria-disabled={onlyPane} disabled={!ready}
-          title={onlyPane ? `${pane.label} is the only visible pane` : `${active.view === 'split' ? 'Hide' : 'Show'} ${pane.label.toLowerCase()}`}
-          onclick={() => togglePane(pane.view)}>
-          <span class={`pane-icon ${pane.view}-icon`} aria-hidden="true"></span>
-        </button>
-      {/each}
-    </div>
+    </main>
+    {/if}
+
+    <footer class="status-bar">
+      <span class="save-status" class:busy={!ready || opening || status === 'Saving…'}
+        class:failed={recoveryError || status === 'Save failed'} role="status">{opening ? 'Opening JSON…' : status}</span>
+      <span class="document-status" class:failed={Boolean(diagnostic)}>
+        {#if active.large}{(active.large.bytes / (1024 * 1024)).toFixed(1)} MiB · JSON
+        {:else}{diagnostic ? 'Invalid or unsupported JSON' : nodes.length ? 'Valid JSON' : 'JSON'}{/if}
+      </span>
+    </footer>
   </div>
 </div>
-
-{#if error}
-  <div class="notice" role="alert"><span>{error}</span>
-    {#if status === 'Save failed'}<button type="button" onclick={retrySave}>Retry save</button>{/if}
-    {#if closeFailed}
-      <button type="button" onclick={() => getCurrentWindow().destroy()}>Quit without saving</button>
-    {/if}
-    <button type="button" aria-label="Dismiss message" onclick={() => { error = ''; closeFailed = false; }}>×</button>
-  </div>
-{/if}
-
-{#if active.large}
-  {#key active.id}
-    <Large bind:this={largeView} id={active.id} bytes={active.large.bytes} view={active.view} scope={active.scope ?? 0} offset={active.page ?? 0}
-      position={active.cursor} ready={loadLarge}
-      browse={(scope, offset) => { active.scope = scope; active.page = offset; changed(); }}
-      locate={(position) => { active.cursor = position; changed(); }}
-      jump={(position) => { active.cursor = position; if (active.view === 'tree') changeView('split'); else changed(); }} />
-  {/key}
-{:else}
-<main class="workbench" class:split={active.view === 'split'}>
-  <section class="pane source-pane" class:hidden={active.view === 'tree'} aria-label="Source" tabindex="-1">
-    <div class="pane-head"><h2>Source</h2><span>UTF-8</span></div>
-    {#if ready}
-      {#key active.id}
-        <Source bind:this={editor} source={active.source} cursor={active.cursor} onEdit={edit} canEdit={bytesFit} {maxBytes}
-          onMove={(cursor) => { if (cursor !== active.cursor) { active.cursor = cursor; changed(); } }} />
-      {/key}
-    {/if}
-    {#if diagnostic}<button type="button" class="diagnostic" onclick={showDiagnostic}>{diagnostic.message}</button>{/if}
-  </section>
-
-  {#if active.view !== 'source'}
-    <section class="pane structure-pane" aria-label="Structure" tabindex="-1">
-      <div class="pane-head"><h2>Structure</h2>{#if nodes.length}<span>{nodes.length.toLocaleString()} values</span>{/if}</div>
-      {#if nodes.length}
-        {#key active.id}
-          <Tree bind:this={tree} {nodes} expanded={active.expanded} selected={active.selected} choose={selectNode} toggle={toggleNode} />
-        {/key}
-        {#if selected}
-          <div class="inspector">
-            <div><h2>Selected value</h2><span class={`type ${selected.kind}`}>{selected.kind}</span></div>
-            <code title={path ?? 'Duplicate keys make this pointer ambiguous'}>{path === null ? 'Ambiguous pointer' : path || '(root)'}</code>
-            <div class="inspector-actions">
-              <button type="button" onclick={showSelected}>Show in source</button>
-              <button type="button" disabled={path === null} onclick={copyPointer}>Copy pointer</button>
-              <button type="button" onclick={copyValue}>Copy value</button>
-            </div>
-          </div>
-        {/if}
-      {:else if diagnostic}
-        <div class="empty"><p>Structure unavailable</p><button type="button" onclick={showDiagnostic}>Show diagnostic</button></div>
-      {:else if ready && !hasDraftText}
-        <div class="empty"><span class="empty-braces" aria-hidden="true">&#123; &#125;</span><p>Paste or open JSON</p>
-          <button type="button" onclick={openExample}>Try an example</button></div>
-      {:else if ready}
-        <div class="empty" role="status"><span class="busy">Reading JSON…</span></div>
-      {/if}
-    </section>
-  {/if}
-</main>
-{/if}
-
-<footer><span class="save-status" class:busy={!ready} role="status">{opening ? 'Opening JSON…' : status}</span><span>{diagnostic ? 'Invalid or unsupported JSON' : nodes.length ? 'Valid JSON' : 'JSON'}</span></footer>
 <Palette bind:this={palette} commands={paletteCommands} context={commandContext} />
 {#if dragging}<div class="drop-zone" aria-hidden="true">Drop a JSON file</div>{/if}

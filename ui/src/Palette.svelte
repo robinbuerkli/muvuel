@@ -127,21 +127,24 @@
       {/each}
     </div>
     {#if !results.length}<p class="message" role="status">{picker ? 'No matching tabs' : 'No matching commands'}</p>{/if}
+    <div class="palette-keys" aria-hidden="true"><span><kbd>↑</kbd> <kbd>↓</kbd> Navigate</span><span><kbd>↵</kbd> Select</span></div>
   {/if}
 </dialog>
 
 <style>
-  dialog { width: min(540px, calc(100vw - 28px)); max-height: calc(100dvh - 32px); margin: min(12vh, 88px) auto auto; padding: 0; overflow: auto; color: var(--text); background: var(--panel); border: 1px solid #555342; border-radius: 8px; box-shadow: 0 14px 48px #0d0e0baa; }
-  dialog::backdrop { background: #11130fa0; }
+  dialog { width: min(552px, calc(100vw - 24px)); max-height: calc(100dvh - 32px); margin: min(10vh, 72px) auto auto; padding: 0; overflow: auto; color: var(--text); background: var(--panel); border: 1px solid var(--edge); border-radius: calc(var(--radius) + 4px); box-shadow: 0 12px 36px var(--shadow); }
+  dialog::backdrop { background: var(--backdrop); }
   .palette-head { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px 4px; }
   .palette-head button { background: transparent; border-color: transparent; color: var(--subtle); font-size: 12px; }
-  input { display: block; width: calc(100% - 24px); margin: 0 12px 8px; padding: 10px; font: inherit; color: var(--text); background: var(--app); border: 1px solid var(--line); border-radius: 4px; }
-  [role='listbox'] { max-height: min(320px, 48vh); overflow: auto; margin: 0 6px 6px; }
-  [role='option'] { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; padding: 7px 10px; cursor: pointer; overflow-wrap: anywhere; border-radius: 4px; }
-  [aria-selected='true'], [role='option']:not([aria-disabled='true']):hover { background: #34382c; box-shadow: inset 2px 0 var(--accent); }
+  input { display: block; width: calc(100% - 24px); margin: 0 12px 8px; padding: 8px 12px; font: inherit; color: var(--text); background: var(--source); border: 1px solid var(--edge); border-radius: var(--radius); }
+  input::placeholder { color: var(--muted); }
+  [role='listbox'] { max-height: min(320px, 48vh); overflow: auto; margin: 0 8px 8px; }
+  [role='option'] { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; padding: 8px 12px; cursor: pointer; overflow-wrap: anywhere; border-radius: var(--radius); }
+  [role='option']:not([aria-disabled='true']):hover { background: var(--hover); }
+  [aria-selected='true'], [aria-selected='true']:hover { background: var(--selection); box-shadow: inset 2px 0 var(--accent); }
   [aria-disabled='true'] { color: var(--subtle); cursor: default; }
   small { display: block; color: var(--subtle); }
-  kbd { font: 11px var(--mono); color: var(--subtle); white-space: nowrap; }
   button kbd { margin-inline-start: 8px; }
   .message { margin: 8px 12px; color: var(--subtle); }
+  .palette-keys { display: flex; justify-content: flex-end; gap: 12px; padding: 8px 12px; border-top: 1px solid var(--line); color: var(--subtle); font-size: 11px; }
 </style>

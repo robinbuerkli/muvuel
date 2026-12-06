@@ -5,7 +5,7 @@ const warmups = 3;
 const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const find = (selector) => document.querySelector(selector);
-const open = () => find('.actions button');
+const open = () => find('button[aria-label="Open file"]');
 const tree = () => find('section[aria-label="Read-only structure"] .tree-scroll');
 const marker = () => find('section[aria-label="Read-only source"] mark');
 const source = () => find('section[aria-label="Read-only source"] pre');

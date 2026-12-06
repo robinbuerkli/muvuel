@@ -11,7 +11,9 @@ npm ci
 npm run desktop -- dev
 ```
 
-Paste into the focused editor, open or drop a UTF-8 file, or use **Try an example**. The two icons beside the document tabs show or hide **Source** and **Structure**. Select a tree row to see its JSON Pointer. **Show in source** reveals the exact value in the editor. Command or Control with O opens a file, T starts a new tab, and S exports the draft.
+Paste into the focused editor, open or drop a UTF-8 file, or use **Try an example**. Use **Open documents** to switch tabs and the two icons in the document toolbar to show or hide **Source** and **Structure**. Select a tree row to see its JSON Pointer. **Show in source** reveals the exact value in the editor. Command or Control with O opens a file, T starts a new tab, and S exports the draft.
+
+Choose **System**, **Light**, or **Dark** under **Appearance** or through the command palette. Muvuel remembers the selection on this device.
 
 Use **Format JSON** to indent a draft with two spaces and undo it like any edit. For a read-only file, use **Save formatted copy**. Formatting preserves key order, duplicate keys, number spellings, and string escapes.
 

@@ -8,12 +8,11 @@
   import { tags } from '@lezer/highlight';
 
   const colors = HighlightStyle.define([
-    { tag: tags.propertyName, color: 'var(--text)' },
-    { tag: tags.string, color: 'var(--green)' },
-    { tag: tags.number, color: 'var(--accent)' },
-    { tag: tags.bool, color: 'var(--blue)' },
-    { tag: tags.null, color: 'var(--rose)' },
-    { tag: tags.punctuation, color: 'var(--subtle)' },
+    { tag: tags.propertyName, color: 'var(--key)' },
+    { tag: tags.string, color: 'var(--string)' },
+    { tag: tags.number, color: 'var(--number)' },
+    { tag: [tags.bool, tags.null], color: 'var(--literal)' },
+    { tag: tags.punctuation, color: 'var(--muted)' },
   ]);
 
   let { source, cursor, onEdit, canEdit, onMove, maxBytes }: {

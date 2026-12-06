@@ -208,17 +208,16 @@
 </main>
 
 <style>
-  .large-source { flex: 1; min-height: 0; margin: 0; padding: 12px 15px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.65 var(--mono); }
-  mark { background: #474c35; color: var(--text); }
+  .large-source { flex: 1; min-height: 0; margin: 0; padding: 12px 16px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.72 var(--mono); }
+  mark { background: var(--highlight); color: var(--text); }
   .page-nav, .large-row { display: flex; align-items: center; gap: 8px; padding: 4px 12px; }
   .page-nav { min-height: 40px; border-top: 1px solid var(--line); }
   .page-nav code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .page-nav span, .leaf-value, .large-row { font: 12px var(--mono); }
   .page-nav { flex-wrap: wrap; }
   .page-nav form { display: flex; gap: 4px; margin-left: auto; }
-  .page-nav input { width: 70px; border: 1px solid var(--line); border-radius: 4px; padding: 3px 5px; background: var(--source); color: var(--text); }
+  .page-nav input { width: 70px; border: 1px solid var(--edge); border-radius: var(--radius); padding: 3px 5px; background: var(--source); color: var(--text); }
   .leaf-value { padding: 12px; }
   .large-row { min-height: 32px; }
-  .large-row:hover { background: #2d3028; }
   .row-source { margin-left: auto; }
 </style>
