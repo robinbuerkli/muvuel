@@ -2,13 +2,15 @@
   import { onMount } from 'svelte';
   import { visibleRows, type Node } from './tree';
 
-  let { nodes, expanded, selected, choose, toggle, showJson }: {
+  let { nodes, expanded, selected, choose, toggle, showJson, resume, remember }: {
     nodes: readonly Node[];
     expanded: readonly number[];
     selected: number | null;
     choose: (index: number) => void;
     toggle: (index: number) => void;
     showJson: (index: number) => void;
+    resume: () => number | undefined;
+    remember: (scroll: number) => void;
   } = $props();
 
   const rowHeight = 32;
@@ -22,19 +24,20 @@
 
   onMount(() => {
     const index = selected === null ? -1 : rows.indexOf(selected);
-    if (index >= 0) viewport.scrollTop = Math.max(0, (index + 1) * rowHeight - viewport.clientHeight);
+    viewport.scrollTop = resume() ?? (index < 0 ? 0 : Math.max(0, (index + 1) * rowHeight - viewport.clientHeight));
   });
 
-  function move(position: number) {
+  function move(position: number, select = true) {
     const index = rows[position];
     if (index === undefined) return;
-    choose(index);
+    if (select) choose(index);
     const top = position * rowHeight;
     if (top < y) viewport.scrollTop = top;
     if (top + rowHeight > y + height) viewport.scrollTop = top + rowHeight - height;
   }
 
-  export function reveal(index: number) { move(rows.indexOf(index)); }
+  export function reveal(index: number) { move(rows.indexOf(index), false); }
+  export function select(index: number) { move(rows.indexOf(index)); }
 
   function navigate(event: KeyboardEvent) {
     if (active === undefined) return;
@@ -67,7 +70,7 @@
 <span id="tree-reveal-help" hidden>Press Space to show the selected row in Source.</span>
 <div class="tree-scroll" role="tree" aria-label="Document structure" aria-describedby="tree-reveal-help" aria-keyshortcuts="Space" tabindex="0"
   aria-activedescendant={active !== undefined && shown.includes(active) ? `node-${active}` : undefined}
-  bind:this={viewport} bind:clientHeight={height} onscroll={() => y = viewport.scrollTop} onkeydown={navigate}>
+  bind:this={viewport} bind:clientHeight={height} onscroll={() => { y = viewport.scrollTop; remember(y); }} onkeydown={navigate}>
   <div style:height={`${rows.length * rowHeight}px`} class="tree-space">
     <div style:transform={`translateY(${first * rowHeight}px)`}>
       {#each shown as index (index)}

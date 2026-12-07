@@ -285,6 +285,44 @@ impl DiskJson {
         })
     }
 
+    pub fn target_at(&self, position: u64) -> io::Result<Option<super::FindTarget>> {
+        let mut index = self
+            .index
+            .lock()
+            .map_err(|_| io::Error::other("The Structure index could not be read."))?;
+        let (mut low, mut high) = (0, self.count);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if index.node(middle)?.start <= position {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        let Some(mut id) = low.checked_sub(1) else {
+            return Ok(None);
+        };
+        loop {
+            let node = index.node(id)?;
+            if position < node.end {
+                return Ok(Some(super::FindTarget {
+                    node: id,
+                    scope: if node.parent == ROOT_PARENT {
+                        id
+                    } else {
+                        node.parent
+                    },
+                    offset: node.ordinal as usize / PAGE_ROWS * PAGE_ROWS,
+                    records: None,
+                }));
+            }
+            if node.parent == ROOT_PARENT {
+                return Ok(None);
+            }
+            id = node.parent;
+        }
+    }
+
     pub fn breadcrumbs(&self, source: File, mut id: u32) -> io::Result<Vec<Breadcrumb>> {
         let mut index = self
             .index

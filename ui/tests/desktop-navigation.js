@@ -17,7 +17,8 @@ const source = () => find('section[aria-label="Read-only Source"] .large-source'
 const tabs = () => [...document.querySelectorAll('.document-tab')];
 const branch = () => find('nav[aria-label="Current branch"] .branch-name')?.textContent.trim();
 const inBranch = (name) => branch() === name && tree()?.getAttribute('aria-busy') === 'false';
-const sourcePane = () => find('button[aria-label="Source pane"]');
+const viewPicker = () => find('select[aria-label="Document view"]');
+const toggleSourcePane = () => setField(viewPicker(), viewPicker().value === 'tree' ? 'split' : 'tree');
 const paletteInput = () => find('dialog[open] input[role="combobox"]');
 const findResults = () => find('[role="listbox"][aria-label="Find results"]');
 const resultToggle = () => find('.find-bar button[aria-controls="find-results"]')
@@ -110,7 +111,7 @@ async function benchmark() {
   if (source().querySelectorAll('.chunk-start').length > 5) throw new Error('Too many JSON chunks were rendered.');
   preview.click();
   await until(() => preview.getAttribute('aria-pressed') === 'false' && source(), 'return to original JSON');
-  sourcePane().click();
+  toggleSourcePane();
   await until(() => !source(), 'structure only');
   if (wide) {
     const type = find('.row-reveal[title="Show type in Source"]');
@@ -123,7 +124,7 @@ async function benchmark() {
       marker()?.querySelector('.json-string')?.textContent === '"FeatureCollection"', 'the highlighted GeoJSON entry');
     if (getComputedStyle(marker().querySelector('.json-key')).color === getComputedStyle(marker().querySelector('.json-string')).color ||
         type.closest('.large-row').getAttribute('aria-current') !== 'true') throw new Error('Show in Source did not link the row to its colored entry.');
-    sourcePane().click();
+    toggleSourcePane();
     await until(() => !source(), 'structure only');
   }
   const container = wide ? 'features' : 'records';
@@ -167,15 +168,15 @@ async function benchmark() {
     }));
   }
   const browseBranch = branch();
-  sourcePane().click();
+  toggleSourcePane();
   await until(() => marker(), 'source beside structure');
   results.push(await sample('Toggle source pane beside structure', (index) => {
     const show = index % 2 === 1;
-    return measure(() => sourcePane().click(), () => inBranch(browseBranch) && Boolean(marker()) === show,
+    return measure(toggleSourcePane, () => inBranch(browseBranch) && Boolean(marker()) === show,
       show ? 'both panes' : 'structure only');
   }));
   if (!marker()) {
-    sourcePane().click();
+    toggleSourcePane();
     await until(() => marker(), 'source beside structure');
   }
   if (!wide) {
@@ -499,6 +500,8 @@ async function smoke(restoring) {
   await until(() => open() && !open().disabled, 'the workbench');
   const count = () => find('.records-head [role="status"]')?.textContent ?? '';
   const header = () => find('.document-title h1')?.textContent;
+  const viewShortcut = (digit) => key(document.activeElement ?? document.body, digit, { metaKey: mac, ctrlKey: !mac });
+  const selectedTreeValue = () => find('[role="treeitem"][aria-selected="true"] .node-value')?.textContent;
   async function runCommand(command, id) {
     find('button[aria-label="Command Palette"]').click();
     await until(paletteInput, 'open command palette');
@@ -513,13 +516,16 @@ async function smoke(restoring) {
     if (tab.cursor === 0 || tab.table.query.sort.field[0] !== 'n' || tab.table.query.filters[0].operand !== '200') {
       throw new Error('The saved selection, sort, or filter was lost.');
     }
+    if (!tab.navigation?.location?.seen.includes('source') || tab.navigation.scroll.sourceRange[0] !== tab.cursor) {
+      throw new Error('The saved shared location and Source range were lost.');
+    }
     const views = await recordsOptions('Views');
     if (![...views.querySelectorAll('button')].some(button => button.textContent === 'Status review')) {
       throw new Error('The saved view was lost after relaunch.');
     }
     key(document.activeElement, 'Escape');
     await until(() => !find('#records-options') && document.activeElement === recordsControl('Views'), 'restored view trigger focus');
-    await until(() => activeCrumb() === 'text' && sidebarToggle().getAttribute('aria-expanded') === 'false' && splitHandle()?.getAttribute('aria-valuenow')
+    await until(() => activeCrumb() === '1' && sidebarToggle().getAttribute('aria-expanded') === 'false' && splitHandle()?.getAttribute('aria-valuenow')
       === splitHandle()?.getAttribute('aria-valuemax'), 'restored sidebar and clamped split');
     const viewport = find('.workbench').getBoundingClientRect();
     const sourceWidth = find('.source-pane').getBoundingClientRect().width;
@@ -537,7 +543,14 @@ async function smoke(restoring) {
       && find('[role="treeitem"][aria-selected="true"] .node-label')?.textContent === '@value' && activeCrumb() === '@value',
     'restored XML draft format and attribute selection');
     tabs().find(tab => tab.querySelector('.tab-label').title === 'places.csv').querySelector('.tab-label').click();
-    await until(() => header() === 'places.csv' && find('button[title=\'"00123"\']'), 'restored CSV Records');
+    await until(() => header() === 'places.csv' && find('button[title=\'"00123"\']'), 'restored CSV Records').catch(error => {
+      throw new Error(error.message + ' ' + JSON.stringify({
+        title: header(), view: viewPicker()?.value, records: count(), notice: find('.notice')?.textContent,
+        workbench: find('.workbench .empty')?.textContent,
+        source: source()?.textContent.slice(0, 80),
+        buttons: [...document.querySelectorAll('.records-scroll tbody button')].map(button => button.title),
+      }));
+    });
     tabs().find(tab => tab.querySelector('.tab-label').title === 'places.XLSX').querySelector('.tab-label').click();
     await until(() => header() === 'places.XLSX' && find('button[title="12.5"]'), 'restored XLSX worksheet');
     tabs().find(tab => tab.querySelector('.tab-label').title === 'capture.har').querySelector('.tab-label').click();
@@ -814,7 +827,7 @@ async function smoke(restoring) {
   [...saved.querySelectorAll('button')].find(button => button.textContent === 'Status review').click();
   await until(() => !find('#records-options') && document.activeElement === recordsControl('Views'), 'applied named view from Records toolbar');
   find('button[aria-label="Show record 1"]').click();
-  await until(() => marker()?.textContent.includes('"n":1'), 'record reveal in Source');
+  await until(() => marker()?.textContent.includes('"n":1') && activeCrumb() === '1', 'record reveal in read-only Source and Structure');
   await runCommand('export matching rows', 'export-rows');
   await until(() => count().includes('Exported matching rows'), 'completed Records export from the palette');
   const exportOptions = await recordsOptions('Export');
@@ -829,6 +842,68 @@ async function smoke(restoring) {
     payload.items.add(new File([text], name));
     window.dispatchEvent(new DragEvent('drop', { dataTransfer: payload }));
   }
+  const navigationDraft = '{\r\n  "records": [{"amount":2E+1},{"amount":1.0,"dup":"first","dup":"second"}]\r\n}';
+  dropText('Cross-view.json', navigationDraft);
+  await until(() => header() === 'Cross-view.json' && find('[role="treeitem"]'), 'cross-view JSON draft');
+  setField(viewPicker(), 'source');
+  await until(() => !find('[role="tree"]') && viewPicker().value === 'source', 'the view picker opens Source');
+  viewShortcut('5');
+  await until(() => find('[role="tree"]') && splitHandle() && viewPicker().value === 'split', 'the Split shortcut opens both panes');
+  const navigationEditor = EditorView.findFromDOM(find('.cm-editor'));
+  const locateText = (text) => navigationEditor.dispatch({ selection: { anchor: navigationEditor.state.doc.toString().indexOf(text) } });
+  const action = (label, parent = document) => [...parent.querySelectorAll('button')].find(button => button.textContent.trim() === label);
+  locateText('1.0');
+  viewShortcut('1');
+  await until(() => selectedTreeValue() === '1.0' && document.activeElement === find('[role="tree"]'), 'Source caret revealed by the Structure shortcut');
+  action('Replace value').click();
+  await until(() => find('.structure-edit textarea'), 'Structure edit form');
+  const editForm = find('.structure-edit');
+  setField(editForm.querySelector('textarea'), 'oops');
+  editForm.requestSubmit();
+  await until(() => editForm.querySelector('[role="alert"]')?.textContent.includes('valid JSON'), 'invalid Structure edit rejected');
+  setField(editForm.querySelector('textarea'), '7.00e0');
+  editForm.requestSubmit();
+  await until(() => selectedTreeValue() === '7.00e0', 'Structure edit revealed in the new revision');
+  viewShortcut('2');
+  await until(() => find('.source-pane:not(.hidden)') && document.activeElement === navigationEditor.contentDOM, 'Source focused after the edit');
+  await until(() => find('.save-status')?.textContent === 'Saved locally', 'Structure edit saved');
+  const editedDraft = (await invoke('load_session')).tabs.find(tab => tab.title === 'Cross-view.json');
+  if (editedDraft.source !== navigationDraft.replace('1.0', '7.00e0')) throw new Error('Structure editing changed bytes outside the target value.');
+  key(navigationEditor.contentDOM, 'z', { metaKey: mac, ctrlKey: !mac });
+  await until(() => navigationEditor.state.doc.toString().includes('"amount":1.0'), 'Source undoes the Structure edit');
+  locateText('1.0');
+  viewShortcut('3');
+  await until(() => find('button[title="1.0"][aria-current="true"]'), 'Records shortcut locates the selected cell').catch(error => {
+    throw new Error(error.message + ' ' + JSON.stringify({
+      notice: find('.notice')?.textContent, records: count(), selection: navigationEditor.state.selection.main.from,
+      rows: [...document.querySelectorAll('.records-scroll tbody button')].map(button => [button.title, button.getAttribute('aria-current')]),
+    }));
+  });
+  find('button[title="2E+1"]').click();
+  await until(() => {
+    const { from, to } = navigationEditor.state.selection.main;
+    return selectedTreeValue() === '2E+1' && navigationEditor.state.sliceDoc(from, to) === '2E+1';
+  }, 'cell reveal in draft Source and Structure');
+  find('button[title="Sort by /amount"]').click();
+  await until(() => find('.records-scroll tbody tr button[aria-label^="Show record"]')?.getAttribute('aria-label') === 'Show record 1',
+    'Records sorted by amount');
+  const navigationFilter = (await recordsOptions('Filters')).querySelector('form');
+  setField(navigationFilter.querySelector('[aria-label="Filter field"]'), '/amount');
+  setField(navigationFilter.querySelector('[aria-label="Filter operation"]'), 'greater');
+  setField(navigationFilter.querySelector('[aria-label="Filter operand"]'), '10');
+  navigationFilter.requestSubmit();
+  await until(() => count().includes('1 row'), 'filter applied to cross-view Records');
+  viewShortcut('2');
+  locateText('"second"');
+  viewShortcut('4');
+  await until(() => find('.graph-node code')?.textContent === '"second"' && document.activeElement === find('.graph-toolbar h2'),
+    'Graph opens at the selected duplicate occurrence');
+  action('Show in Structure', find('.graph-node')).click();
+  await until(() => selectedTreeValue() === '"second"', 'Graph points to the right duplicate Structure node');
+  viewShortcut('3');
+  await until(() => count().includes('Selected record is filtered out') && filterChip(), 'opening Records preserves the filter and explains the missing row');
+  find('[aria-label="Close Cross-view.json"]').click();
+
   const xml = '<invoice xmlns="urn:invoice"><item status="yes" id="02" value="A&amp;B"/><item status="yes" id="001"/><item status="no" id="10"/></invoice>';
   dropText('invoice.xml', xml);
   await until(() => header() === 'invoice.xml' && find('[aria-label="Set format"]')?.textContent === 'XML'
@@ -983,6 +1058,18 @@ async function smoke(restoring) {
   await until(lastDiskRow, 'final row of the disk-backed array');
   lastDiskRow().click();
   await until(() => marker()?.textContent === '42567', 'disk-backed JSON source jump');
+  viewShortcut('4');
+  await until(() => find('.graph-node code')?.textContent === '42567', 'Graph centered at the disk-backed selection');
+  action('Document root', find('.graph-toolbar')).click();
+  await until(() => find('.graph-pages')?.textContent.includes('1–10'), 'bounded first page of disk-backed Graph');
+  action('Next children', find('.graph-pages')).click();
+  await until(() => find('.graph-pages')?.textContent.includes('11–20'), 'another page of disk-backed Graph children');
+  viewShortcut('2');
+  await until(() => !find('.graph-pane') && source(), 'leave the paged Graph for Source');
+  viewShortcut('4');
+  await until(() => find('.graph-pages')?.textContent.includes('11–20'), 'return to the same Graph page');
+  action('Show in Structure', [...document.querySelectorAll('.graph-node')].find(node => node.querySelector('.node-name span')?.textContent === '10')).click();
+  await until(() => find('.large-row[aria-current="true"] .node-label')?.textContent === '10', 'Graph reveals its disk-backed Structure row');
   const denseJsonTab = tabs().find(tab => tab.querySelector('.tab-label').title === 'disk-structure.json');
   denseJsonTab.querySelector('button[aria-label^="Close "]').click();
 
@@ -1050,11 +1137,19 @@ async function smoke(restoring) {
   await until(() => header() === 'Untitled' && find('.source-editor .cm-editor'), 'private draft editor');
   const privateEditable = EditorView.findFromDOM(find('.source-editor .cm-editor'));
   privateEditable.dispatch({ changes: { from: 0, insert: JSON.stringify({ text: privateMarker + '-draft' }) } });
+  viewShortcut('4');
+  await until(() => [...document.querySelectorAll('.graph-node code')].some(code => code.textContent.includes(privateMarker + '-draft')),
+    'private draft has its own Graph');
+  viewShortcut('2');
+  await until(() => !find('.graph-pane') && document.activeElement === privateEditable.contentDOM, 'leave the private Graph for Source');
   const paste = new DataTransfer();
   paste.setData('text/plain', JSON.stringify({ text: privateMarker + '-paste', padding: 'x'.repeat(1024 * 1024) }));
   find('.source-editor .cm-content').dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: paste }));
   await until(() => header() === 'Pasted JSON' && find('.document-title .private-mark')
     && find('.read-only')?.textContent === 'Read-only', 'large private paste');
+  const privateDraftTab = privateDraft.closest('.document-tab');
+  privateDraftTab.querySelector('button[aria-label^="Close "]').click();
+  await until(() => !privateDraftTab.isConnected, 'closed private draft with its navigation');
 
   jsonTab.click();
   await runCommand('switch tab', 'switch-tab');

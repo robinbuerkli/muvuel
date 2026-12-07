@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { pointer, visibleRows, type Node } from '../src/tree.ts';
+import { nodeAt, pointer, visibleRows, type Node } from '../src/tree.ts';
 
 const nodes: Node[] = [
   { parent: null, next: 4, depth: 0, label: 'root', kind: 'object', preview: '{2}', children: 2, entryStart: 0, start: 0, end: 24, duplicate: false },
@@ -20,4 +20,12 @@ test('pointers escape keys and report ambiguity anywhere on the route', () => {
   assert.equal(pointer(nodes, 2), '/a~1b/~0');
   const duplicate = nodes.map((node, index) => ({ ...node, duplicate: index === 1 }));
   assert.equal(pointer(duplicate, 2), null);
+});
+
+test('original source offsets resolve keys, values, and their containing branches', () => {
+  assert.equal(nodeAt(nodes, 8), 2);
+  assert.equal(nodeAt(nodes, 12), 2);
+  assert.equal(nodeAt(nodes, 13), 1);
+  assert.equal(nodeAt(nodes, 15), 0);
+  assert.equal(nodeAt(nodes, 24), undefined);
 });

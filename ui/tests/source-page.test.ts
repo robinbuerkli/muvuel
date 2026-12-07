@@ -1,6 +1,6 @@
 import { deepEqual, equal } from 'node:assert/strict';
 import { test } from 'node:test';
-import { sourcePieces, visibleFolds, type SourcePage } from '../src/source-page.ts';
+import { sourceByteAt, sourcePieces, visibleFolds, type SourcePage } from '../src/source-page.ts';
 
 function page(text: string, fields: Partial<SourcePage> = {}): SourcePage {
   return { text, start: 0, end: text.length, anchor: 0, highlight_end: null,
@@ -31,4 +31,14 @@ test('syntax tokens and logical lines preserve one source highlight', () => {
   const highlight = groups.find(group => group.anchor);
   equal(highlight?.highlight, true);
   equal(highlight?.pieces.flatMap(piece => piece.type === 'text' ? [piece.text] : []).join(''), text);
+});
+
+test('paged source selections map Unicode and formatted gaps to original bytes', () => {
+  const raw = page('"🚀": 5', { start: 50 });
+  equal(sourceByteAt(raw, 3), 55);
+  const formatted = page('  "🚀": 5\n', { start: 50, source_segments: [[2, 7, 7], [8, 9, 15]] });
+  equal(sourceByteAt(formatted, 0), 57);
+  equal(sourceByteAt(formatted, 5), 62);
+  equal(sourceByteAt(formatted, 8), 65);
+  equal(sourceByteAt(formatted, 10), 66);
 });

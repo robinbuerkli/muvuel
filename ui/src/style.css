@@ -168,18 +168,20 @@ h2 { font-size: 12px; }
 .records-options .analysis-toolbar { border-bottom: 0; }
 .records-options input:not([type='checkbox']) { width: 132px; }
 .records-options p { margin: 0 12px 8px; font-size: 12px; color: var(--subtle); }
-.records-scroll { flex: 1; min-height: 0; overflow: auto; background: var(--source); }
+.records-scroll { flex: 1; min-height: 0; overflow: hidden auto; background: var(--source); }
 .virtual-scroll { overflow-anchor: none; }
 .records-scroll table { width: 100%; table-layout: fixed; border-spacing: 0; text-align: left; font: 12px var(--mono); }
 .records-scroll th:first-child { width: 80px; }
 .records-scroll tbody tr:not(.record-space) { height: 34px; }
 .records-scroll .record-space td { padding: 0; border: 0; }
 .records-scroll thead { position: sticky; top: 0; z-index: 1; background: var(--panel); }
-.records-scroll th, .records-scroll td { border-bottom: 1px solid var(--line); padding: 2px 6px; text-align: left; }
-.records-scroll :is(th, td) button { display: block; border: 0; max-width: 220px; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
-.records-scroll thead th button { max-width: 100%; }
+.records-scroll th, .records-scroll td { border-bottom: 1px solid var(--line); padding: 2px 4px; text-align: left; }
+.records-scroll :is(th, td) button, .missing-cell { display: block; max-width: 100%; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.records-scroll :is(th, td) button { border: 0; padding-inline: 4px; }
 .records-scroll td button { width: 100%; }
-.missing-cell { padding: 3px 7px; color: var(--muted); }
+.records-scroll .record-selected { background: var(--selection); }
+.records-scroll button[aria-current='true'] { outline: 1px solid var(--accent); outline-offset: -1px; }
+.missing-cell { padding: 3px 4px; color: var(--muted); }
 .record-pages { border-top: 1px solid var(--line); border-bottom: 0; }
 .record-pages input { width: 8rem; }
 .rerun-records { align-self: start; margin: 8px 12px; }
@@ -189,16 +191,9 @@ h1 { color: var(--text); font-size: 14px; }
 .read-only { color: var(--subtle); white-space: nowrap; font-size: 11px; }
 .document-tools { flex: 0 1 auto; gap: 4px; white-space: nowrap; }
 .document-tools > button { border-color: transparent; font-size: 12px; }
-.pane-toggles { display: flex; gap: 4px; margin-inline-start: 4px; padding-inline-start: 8px; border-inline-start: 1px solid var(--line); }
-.pane-toggles button { color: var(--subtle); }
-.pane-toggles button[aria-pressed='true'] { color: var(--accent); background: var(--selection); }
 .pane-icon { display: block; position: relative; width: 16px; height: 16px; }
 .sidebar-icon { border: 1px solid currentColor; border-radius: 2px; }
 .sidebar-icon::after { content: ''; position: absolute; inset: 0 auto 0 4px; border-inline-start: 1px solid currentColor; }
-.source-icon { border: 1px solid currentColor; border-radius: 2px; }
-.source-icon::after { position: absolute; content: ''; left: 3px; top: 3px; width: 8px; height: 1px; background: currentColor; box-shadow: 0 3px currentColor, 0 6px currentColor; }
-.tree-icon::before { position: absolute; content: ''; left: 1px; top: 1px; width: 3px; height: 3px; border-radius: 1px; background: currentColor; box-shadow: 9px 5px currentColor, 9px 10px currentColor; }
-.tree-icon::after { position: absolute; content: ''; left: 2px; top: 4px; width: 8px; height: 9px; border-left: 1px solid currentColor; border-bottom: 1px solid currentColor; background: linear-gradient(currentColor, currentColor) left 3px / 100% 1px no-repeat; }
 .notice { background: var(--danger-bg); color: var(--danger); gap: 8px; padding: 6px 12px; }
 .notice span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 

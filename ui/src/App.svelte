@@ -8,6 +8,7 @@
   import Large from './Large.svelte';
   import Workbench from './Workbench.svelte';
   import Breadcrumbs from './Breadcrumbs.svelte';
+  import Graph, { type GraphNode, type GraphState } from './Graph.svelte';
   import Palette from './Palette.svelte';
   import Find, { type FindOptions, type FindTarget } from './Find.svelte';
   import Records, { parseField, type TableState } from './Records.svelte';
@@ -16,11 +17,16 @@
   import type { Command } from './commands';
   import type { SourceFold } from './source-page';
   import { detectFormat, xmlPreview, type PayloadFormat } from './payload';
-  import { draftBreadcrumbs, pointer, xmlPath, type Node } from './tree';
+  import { draftBreadcrumbs, nodeAt, pointer, xmlPath, type Node } from './tree';
+  import { structureEdit, type Operation } from './structure-edit';
 
   type View = 'source' | 'split' | 'tree';
+  type DocumentView = 'source' | 'tree' | 'records' | 'graph';
+  type Location = { start: number; end: number; seen: Set<DocumentView> };
+  type ViewScroll = { tree?: number; source?: number; records?: { key: string; row: number }; sourceRange?: [number, number] };
+  type Navigation = { location?: { start: number; end: number; seen: DocumentView[] }; scroll?: ViewScroll };
   type LargeFile = { bytes: number };
-  type Tab = { id: number; title: string; source: string; format: PayloadFormat; formatExplicit?: boolean; privateTab?: boolean; view: View; expanded: number[]; selected: number | null; cursor: number; large?: LargeFile | null; scope?: number; page?: number; scrollRow?: number; scrollByte?: number; find?: FindOptions; table?: TableState; map?: MapSettings };
+  type Tab = { id: number; title: string; source: string; format: PayloadFormat; formatExplicit?: boolean; privateTab?: boolean; view: View; expanded: number[]; selected: number | null; cursor: number; large?: LargeFile | null; scope?: number; page?: number; scrollRow?: number; scrollByte?: number; find?: FindOptions; table?: TableState; map?: MapSettings; primary?: DocumentView; graph?: GraphState; navigation?: Navigation };
   type Workspace = { activeId: number; tabs: Tab[] };
   type Inspection = { nodes: Node[] } | { diagnostic: { message: string; offset: number } };
   type OpenedFile = { title: string; source: string; large: LargeFile | null; disk_only?: boolean; format?: PayloadFormat; records_scope?: number };
@@ -34,6 +40,8 @@
   const unavailableMap: Availability = { geojson: false, array: false };
   const loadCoordinateMap = () => import('./CoordinateMap.svelte');
   const panes = [{ view: 'source', label: 'Source' }, { view: 'tree', label: 'Structure' }] as const;
+  const primaryViews = [{ view: 'tree', label: 'Structure' }, { view: 'source', label: 'Source' },
+    { view: 'records', label: 'Records' }, { view: 'graph', label: 'Graph' }] as const;
   const appearances = ['system', 'light', 'dark'] as const;
   type Appearance = (typeof appearances)[number];
   const appearanceKey = 'muvuel.appearance';
@@ -94,6 +102,7 @@
   let largeView = $state<Large>();
   let find = $state<Find>();
   let records = $state<Records>();
+  let graph = $state<Graph>();
   let mapPane = $state<CoordinateMap>();
   const streetBasemaps = new SvelteMap<number, File>();
   let mapToggle = $state<HTMLButtonElement>();
@@ -101,6 +110,25 @@
   let workbenchHeight = $state(0);
   let highlight = $state<{ id: number; start: number; end: number }>();
   let sourceJump = $state(0);
+  let viewRequest = 0;
+  const locations = new SvelteMap<number, Location>();
+  const viewScroll = new SvelteMap<number, ViewScroll>();
+  function scrollFor(id: number) {
+    let saved = viewScroll.get(id);
+    if (!saved) viewScroll.set(id, saved = {});
+    return saved;
+  }
+  function rememberScroll<K extends keyof ViewScroll>(id: number, key: K, value: ViewScroll[K]) {
+    const saved = scrollFor(id);
+    if (saved[key] === value) return;
+    viewScroll.set(id, { ...saved, [key]: value });
+    if (id === activeId) changed();
+  }
+  let activeEdit = $state<Operation>();
+  let editedLocation = $state.raw<{ id: number; source: string }>();
+  let editInput = $state('');
+  let editKey = $state('');
+  let editError = $state('');
   let foundNode = $state.raw<{ id: number; target: FindTarget }>();
   const selectedMatch = $derived(foundNode?.id === activeId ? foundNode.target : undefined);
   let documents = $state<HTMLElement>();
@@ -183,6 +211,8 @@
   const largeReady = new SvelteSet<number>();
   const textOnly = new SvelteSet<number>();
   const diskOnly = $derived(textOnly.has(activeId));
+  const graphOpen = $derived(ready && !diskOnly && active.format === 'json' && active.primary === 'graph' && !mapOpen);
+  const documentView = $derived(diskOnly ? 'source' : mapOpen ? 'split' : active.primary ?? active.view);
   const formattedPreviews = new SvelteSet<number>();
   const preparingPreviews = new SvelteSet<number>();
   const sourceFolds = new Map<number, { editor: { from: number; to: number }[]; raw: SourceFold[]; preview: SourceFold[] }>();
@@ -278,15 +308,15 @@
     });
   });
 
-  let parsing = false;
+  let parsing: Promise<void> | undefined;
   let queued: { id: number; source: string; format: PayloadFormat } | undefined;
-  async function parseLatest() {
-    if (parsing) return;
-    parsing = true;
-    try {
+  function parseLatest(): Promise<void> {
+    return parsing ??= (async () => {
       while (queued) {
         const job = queued;
         queued = undefined;
+        const existing = inspections.get(job.id);
+        if (existing?.source === job.source && existing.format === job.format) continue;
         try {
           const result = await invoke<Inspection>('inspect', { source: job.source, format: job.format });
           if (tabs.some((tab) => tab.id === job.id && tab.source === job.source && tab.format === job.format)) {
@@ -298,9 +328,10 @@
           }
         }
       }
-    } finally {
-      parsing = false;
-    }
+    })().finally(() => {
+      parsing = undefined;
+      if (queued) return parseLatest();
+    });
   }
 
   $effect(() => {
@@ -333,7 +364,13 @@
     while (savedRevision !== sessionRevision) {
       if (!saving) {
         const current = sessionRevision;
-        const normalTabs = tabs.filter(tab => !tab.privateTab);
+        const normalTabs = tabs.filter(tab => !tab.privateTab).map(tab => {
+          const location = locations.get(tab.id);
+          return { ...tab, navigation: {
+            location: location && { start: location.start, end: location.end, seen: [...location.seen] },
+            scroll: viewScroll.get(tab.id),
+          } };
+        });
         const restoreId = normalTabs.find(tab => tab.id === normalActiveId)?.id ?? normalTabs[0]?.id ?? 0;
         const workspace = $state.snapshot({ activeId: restoreId, tabs: normalTabs });
         saving = invoke('save_session', { workspace })
@@ -376,6 +413,11 @@
     void invoke<Workspace | null>('load_session').then((workspace) => {
       if (workspace?.tabs.length) {
         tabs = workspace.tabs.map(tab => ({ ...tab, format: tab.format ?? 'json' }));
+        for (const tab of tabs) {
+          const location = tab.navigation?.location;
+          if (location) locations.set(tab.id, { start: location.start, end: location.end, seen: new Set(location.seen) });
+          if (tab.navigation?.scroll) viewScroll.set(tab.id, tab.navigation.scroll);
+        }
         activeId = tabs.some((tab) => tab.id === workspace.activeId) ? workspace.activeId : tabs[0].id;
         normalActiveId = activeId;
         nextId = Math.max(...tabs.map((tab) => tab.id)) + 1;
@@ -451,7 +493,8 @@
         if (mode === 'text') void indexLarge(id, format);
       }
     }).catch((reason: unknown) => {
-      if (tabs.find(tab => tab.id === id)?.map?.open) diskIndexErrors.set(id, String(reason));
+      const tab = tabs.find(tab => tab.id === id);
+      if (tab?.map?.open || tab?.primary === 'graph') diskIndexErrors.set(id, String(reason));
       throw reason;
     }).finally(() => {
       largeLoads.delete(id);
@@ -462,6 +505,8 @@
   }
 
   function activateTab(tab: Tab, wasPrivate: boolean) {
+    activeEdit = undefined;
+    viewRequest++;
     if (tab.privateTab && !wasPrivate) {
       normalLayout = { collapsed: sidebarCollapsed, share };
     } else if (!tab.privateTab && wasPrivate) {
@@ -499,6 +544,8 @@
     draftPreviews.delete(id);
     streetBasemaps.delete(id);
     sourceFolds.delete(id);
+    locations.delete(id);
+    viewScroll.delete(id);
     const previousNormal = normalActiveId;
     if (tabs.length === 0) tabs.push(draft());
     if (id === activeId) activateTab(tabs[Math.min(index, tabs.length - 1)], Boolean(tab.privateTab));
@@ -510,11 +557,18 @@
     if (selectedMatch) foundNode = undefined;
     if (!active.source.trim() && !active.formatExplicit && detectFormat(active.title, source) === 'xml') active.format = 'xml';
     active.source = source;
+    if (active.graph) active.graph = { root: 0, offsets: {} };
+    activeEdit = undefined;
     if (active.map?.scope && active.map.path == null) active.map = undefined;
     else if (active.map?.open) active.map.open = false;
     draftReveal = undefined;
+    locations.delete(activeId);
+    editedLocation = undefined;
     draftPreviews.delete(activeId);
-    if (active.table?.open && !active.table.query.path) active.table = { ...active.table, open: false };
+    if (active.table?.open && !active.table.query.path) {
+      active.table = { ...active.table, open: false };
+      if (active.format === 'json') error = 'Open the Records table again for this revision.';
+    }
     active.selected = null;
     active.expanded = [0];
     changed();
@@ -628,20 +682,140 @@
   function changeView(view: View) {
     hideMap();
     if (active.view === view || (diskOnly && view !== 'source')) return;
+    if (view === 'split' && (active.primary === 'tree' || active.primary === 'source')) active.primary = undefined;
     active.view = view;
     changed();
   }
 
+  async function switchDocumentView(view: DocumentView | 'split') {
+    if (!ready || (active.format !== 'json' && (view === 'graph' || view === 'records'))) return;
+    const request = ++viewRequest;
+    if (view === 'graph') {
+      await openGraph(request);
+      return;
+    }
+    if (view === 'records') {
+      await openRecords(undefined, true, request);
+      return;
+    }
+    if (diskOnly && view !== 'source') return;
+    active.primary = view === 'split' || active.format !== 'json' ? undefined : view;
+    changeView(view);
+    changed();
+    if (view === 'split') await Promise.all([revealInPane('tree'), revealInPane('source')]);
+    else await focusPane(view, true);
+  }
+
+  async function selectDocumentView(event: Event & { currentTarget: HTMLSelectElement }) {
+    const selector = event.currentTarget;
+    await switchDocumentView(selector.value as DocumentView | 'split');
+    selector.value = documentView;
+  }
+
+  async function openGraph(request: number) {
+    if (diskOnly) return;
+    const tab = active;
+    const id = tab.id;
+    const location = locations.get(id);
+    let root = tab.graph?.root ?? tab.selected ?? tab.scope ?? 0;
+    if (location && !location.seen.has('graph')) {
+      const found = tab.large ? (await largeTarget(id, location))?.node : await draftTarget(id, location);
+      if (request !== viewRequest || activeId !== id || locations.get(id) !== location) return;
+      if (found !== undefined) {
+        root = found;
+        location.seen.add('graph');
+      }
+    }
+    hideMap();
+    if (!tab.graph || tab.graph.root !== root) tab.graph = { root, offsets: {} };
+    tab.primary = 'graph';
+    changed();
+    await tick();
+    if (activeId === id) await graph?.focus();
+  }
+
+  function chooseGraph(node: GraphNode) { locate(node.start, node.end, 'graph'); }
+
+  async function revealGraph(node: GraphNode, pane: 'tree' | 'source') {
+    chooseGraph(node);
+    await switchDocumentView(pane);
+  }
+
   function togglePane(pane: 'source' | 'tree') {
-    if (mapOpen) { changeView(pane); return; }
+    if (mapOpen || graphOpen) { void switchDocumentView(pane); return; }
     if (active.view === pane) return;
+    viewRequest++;
     const other = pane === 'source' ? 'tree' : 'source';
+    active.primary = undefined;
+    const destination = active.view === 'split' ? other : pane;
     changeView(active.view === 'split' ? other : 'split');
+    void revealInPane(destination);
+  }
+
+  function locate(start: number, end: number, ...seen: DocumentView[]) {
+    if (active.format !== 'json') return;
+    locations.set(activeId, { start, end, seen: new Set(seen) });
+    changed();
+  }
+
+  function sourceSelected(start: number, end: number) {
+    if (selectedMatch) foundNode = undefined;
+    locate(start, end, 'source');
+    if (active.format === 'json') rememberScroll(activeId, 'sourceRange', [start, end]);
+  }
+
+  async function revealInPane(pane: 'source' | 'tree') {
+    const id = activeId;
+    const request = viewRequest;
+    const location = locations.get(id);
+    if (!location || location.seen.has(pane)) return;
+    if (pane === 'source') {
+      location.seen.add(pane);
+      await revealRange(location.start, location.end, false);
+    } else if (active.large) {
+      const target = await largeTarget(id, location);
+      if (!target || request !== viewRequest || activeId !== id || locations.get(id) !== location || active.view === 'source') return;
+      location.seen.add(pane);
+      foundNode = { id, target };
+      active.selected = target.node;
+      active.scope = target.scope;
+      active.page = target.offset;
+      active.scrollRow = undefined;
+      changed();
+    } else {
+      const index = await draftTarget(id, location);
+      if (index === undefined || request !== viewRequest || active.view === 'source') return;
+      const expanded = new Set(active.expanded);
+      for (let parent = nodes[index].parent; parent !== null; parent = nodes[parent].parent) expanded.add(parent);
+      location.seen.add(pane);
+      if (active.selected !== index) activeEdit = undefined;
+      active.selected = index;
+      active.expanded = [...expanded];
+      changed();
+      await tick();
+      if (activeId === id && locations.get(id) === location) tree?.reveal(index);
+    }
+  }
+
+  function largeTarget(id: number, location: Location) {
+    return invoke<FindTarget | null>('large_target', { id, position: location.start }).catch(() => null);
+  }
+
+  async function draftTarget(id: number, location: Location) {
+    const { source, format } = active;
+    if (!result && source.trim()) {
+      queued = { id, source, format };
+      await parseLatest();
+    }
+    if (activeId === id && active.source === source && locations.get(id) === location) return nodeAt(nodes, location.start);
   }
 
   function selectNode(index: number) {
-    if (active.selected === index) return;
     if (selectedMatch) foundNode = undefined;
+    const node = nodes[index];
+    if (node) locate(node.entryStart, node.end, 'tree');
+    if (active.selected === index) return;
+    activeEdit = undefined;
     active.selected = index;
     changed();
   }
@@ -654,10 +828,12 @@
   async function jump(start: number, end = start, focus = true) {
     const id = activeId;
     hideMap();
+    if (active.primary === 'graph') active.primary = undefined;
     if (active.view === 'tree') changeView('split');
     await tick();
     if (activeId === id && !palette.isOpen()) {
       draftReveal = { id, start, end };
+      if (active.format === 'json') rememberScroll(id, 'sourceRange', [start, end]);
       if (draftPreview) previewEditor?.jump(draftPreview.displayAt(start), draftPreview.displayAt(end, start === end ? 'start' : 'end'), focus);
       else editor?.jump(start, end, focus);
     }
@@ -666,15 +842,18 @@
   function revealRange(start: number, end: number, focus = true) {
     if (!active.large) return jump(start, end, focus);
     hideMap();
+    if (active.primary === 'graph') active.primary = undefined;
     highlight = { id: activeId, start, end };
     sourceJump++;
     active.cursor = start;
+    if (active.format === 'json') rememberScroll(activeId, 'sourceRange', [start, end]);
     active.scrollByte = undefined;
     if (active.view === 'tree') changeView('split');
     else changed();
   }
 
   function revealFind([start, end]: [number, number], target?: FindTarget | null) {
+    locate(start, end, 'source', ...(target ? ['tree'] as const : []));
     foundNode = target ? { id: activeId, target } : undefined;
     if (active.large) active.selected = target?.node ?? null;
     if (target) {
@@ -699,6 +878,8 @@
   const mapAvailable = $derived(currentMap.array || geoScope !== undefined);
   function openMap(scope = geoScope ?? active.map?.scope) {
     if (scope === undefined || active.format !== 'json') return;
+    viewRequest++;
+    if (graphOpen) active.primary = undefined;
     const scopePath = !active.large && nodes[scope] ? pointer(nodes, scope) : undefined;
     const previous = active.map;
     const same = previous && (previous.path != null
@@ -739,21 +920,88 @@
   }
 
   function recordScope() {
-    return active.large ? largeView?.recordScope() : selectedMatch?.records ?? selected?.records ?? (selected?.kind === 'array' ? active.selected ?? 0 : undefined);
+    return active.large ? largeView?.recordScope()
+      : active.format === 'json' ? draftRecordScope(active.selected ?? 0)
+      : selectedMatch?.records ?? selected?.records ?? (selected?.kind === 'array' ? active.selected ?? 0 : undefined);
   }
 
-  function openRecords(scope = recordScope()) {
-    if (scope === undefined) return;
+  function draftRecordScope(index: number) {
+    for (let candidate: number | null = index; candidate !== null && nodes[candidate]; candidate = nodes[candidate].parent) {
+      const array = nodes[candidate];
+      if (array.kind !== 'array') continue;
+      let child = candidate + 1;
+      while (child < array.next && nodes[child].kind === 'object') child = nodes[child].next;
+      if (child === array.next) return candidate;
+    }
+  }
+
+  function canOpenRecords() {
+    return !diskOnly && !diskStructure && (active.table?.open || recordScope() !== undefined || locations.has(activeId));
+  }
+
+  async function openRecords(scope?: number, focus = false, request = ++viewRequest) {
+    if (diskOnly || diskStructure) {
+      if (focus) error = 'Records is unavailable for this document.';
+      return;
+    }
+    const id = activeId;
+    const location = locations.get(id);
+    const useOpenTable = scope === undefined && active.table?.open;
+    if (scope === undefined && active.table?.open) scope = active.table.query.scope;
+    if (scope === undefined && location) {
+      if (active.large) {
+        const target = await largeTarget(id, location);
+        if (request !== viewRequest || activeId !== id || locations.get(id) !== location) return;
+        scope = target?.records ?? undefined;
+      } else {
+        const index = await draftTarget(id, location);
+        if (request !== viewRequest || activeId !== id || locations.get(id) !== location) return;
+        if (index !== undefined) scope = draftRecordScope(index);
+      }
+    }
+    scope ??= recordScope();
+    if (scope === undefined) {
+      if (focus) error = 'Select an array of objects or a value inside one in Structure or Source.';
+      return;
+    }
     hideMap();
-    const targetPath = active.format === 'json' && !active.large && nodes[scope] ? pointer(nodes, scope) : null;
-    const arrayPath = targetPath !== null ? parseField(targetPath) : undefined;
+    if (active.format === 'json' && (focus || active.primary)) active.primary = 'records';
+    if (active.view === 'source') changeView('split');
+    const targetPath = active.format === 'json' && !active.large && !useOpenTable && nodes[scope] ? pointer(nodes, scope) : undefined;
     const previous = active.table;
-    const same = previous?.query.scope === scope && JSON.stringify(previous.query.path ?? undefined) === JSON.stringify(arrayPath);
+    const arrayPath = targetPath === null ? undefined : targetPath !== undefined ? parseField(targetPath)
+      : previous?.query.scope === scope ? previous.query.path : undefined;
+    const priorPath = previous?.query.path;
+    const same = previous !== undefined && (priorPath && arrayPath
+      ? JSON.stringify(priorPath) === JSON.stringify(arrayPath)
+      : !priorPath && !arrayPath && previous.query.scope === scope);
     active.table = {
       open: true,
       query: same ? previous.query : { scope, path: arrayPath, filters: [], any: false, columns: [] },
       named: previous?.named ?? [],
     };
+    changed();
+    await tick();
+    if (request !== viewRequest || activeId !== id) return;
+    if (location && locations.get(id) === location && (!location.seen.has('records') || !same)) {
+      location.seen.add('records');
+      records?.showLocation(location.start, location.end);
+    }
+    if (focus) records?.focus();
+  }
+
+  function showRecord(start: number, end: number) {
+    if (selectedMatch && active.format === 'json') foundNode = undefined;
+    locate(start, end, 'records', 'source');
+    const source = revealRange(start, end);
+    if (active.format === 'json' && active.view !== 'source') void revealInPane('tree');
+    return source;
+  }
+
+  function saveRecords(state: TableState) {
+    if (JSON.stringify(state.query) !== JSON.stringify(active.table?.query)) locations.get(activeId)?.seen.delete('records');
+    active.table = state;
+    if (!state.open && active.primary === 'records') active.primary = undefined;
     changed();
   }
 
@@ -831,10 +1079,11 @@
     catch { error = 'Clipboard access failed.'; }
   }
 
-  function showSelected() { if (selected) return jump(selected.entryStart, selected.end); }
+  function showSelected() { if (selected) { locate(selected.entryStart, selected.end, 'tree', 'source'); return jump(selected.entryStart, selected.end); } }
   function showNode(index: number) {
     selectNode(index);
     const node = nodes[index];
+    locations.get(activeId)?.seen.add('source');
     return jump(node.entryStart, node.end, false);
   }
   async function goToAncestor(index: number) {
@@ -849,13 +1098,20 @@
   function copyPointer() { if (path !== null) return copy(path); }
   function retrySave() { return save().catch(() => {}); }
 
-  async function focusPane(pane: 'source' | 'tree') {
+  async function focusPane(pane: 'source' | 'tree', sync = false) {
     const id = activeId;
+    const request = sync ? ++viewRequest : viewRequest;
     if (diskOnly && pane === 'tree') return;
+    if (active.primary === 'graph') {
+      active.primary = pane;
+      changed();
+    }
     hideMap();
     if (active.view !== 'split' && active.view !== pane) changeView('split');
     await tick();
-    if (id !== activeId || palette.isOpen()) return;
+    if (request !== viewRequest || id !== activeId || palette.isOpen()) return;
+    if (sync) await revealInPane(pane);
+    if (request !== viewRequest || id !== activeId || palette.isOpen()) return;
     if (pane === 'source' && (previewEditor || editor)) (previewEditor ?? editor)?.focus();
     else {
       const section = document.querySelector<HTMLElement>(pane === 'source' ? '.source-pane' : '.structure-pane');
@@ -886,7 +1142,13 @@
     const tab = active;
     tab.formatExplicit = true;
     if (format === tab.format) { changed(); return; }
+    viewRequest++;
     tab.format = format;
+    tab.graph = undefined;
+    tab.primary = undefined;
+    activeEdit = undefined;
+    locations.delete(tab.id);
+    viewScroll.delete(tab.id);
     tab.expanded = [0];
     tab.selected = null;
     tab.scope = 0;
@@ -908,6 +1170,46 @@
     }
     changed(!tab.privateTab);
   }
+
+  async function beginStructureEdit(operation: Operation) {
+    if (!selected || active.large || !editor) return;
+    activeEdit = operation;
+    editError = '';
+    editKey = operation === 'rename' ? selected.label : '';
+    editInput = operation === 'replace' ? active.source.slice(selected.start, selected.end) : '';
+    await tick();
+    const first = document.querySelector<HTMLElement>('.structure-edit :is(input, textarea, button[type=submit])');
+    first?.focus();
+  }
+
+  function applyStructureEdit(event: SubmitEvent) {
+    event.preventDefault();
+    const index = active.selected ?? 0;
+    if (!activeEdit || !editor || !nodes[index] || active.large) return;
+    try {
+      const { edits, selection } = structureEdit(active.source, nodes, index, activeEdit, editKey, editInput);
+      const length = active.source.length + edits.reduce((delta, edit) => delta + edit.insert.length - edit.to + edit.from, 0);
+      if (length > maxBytes) throw new Error('Editing supports up to 1 MiB.');
+      let next = active.source;
+      for (const { from, to, insert } of [...edits].reverse()) next = next.slice(0, from) + insert + next.slice(to);
+      if (!bytesFit(next)) return;
+      if (next !== active.source) {
+        if (!editor.applySourceEdits(edits, selection)) return;
+        editedLocation = { id: activeId, source: next };
+      }
+      activeEdit = undefined;
+      void focusPane('tree');
+    } catch (reason) {
+      editError = reason instanceof Error ? reason.message : String(reason);
+    }
+  }
+
+  $effect(() => {
+    const edit = editedLocation;
+    if (!edit || edit.id !== activeId || edit.source !== active.source || !result) return;
+    editedLocation = undefined;
+    if (active.view !== 'source') untrack(() => void revealInPane('tree'));
+  });
 
   const formatSelectionDisabled = () => whenReady() ?? (spreadsheetFormat || harCapture
     ? 'This file format is set by its extension.'
@@ -949,7 +1251,7 @@
     { id: 'map-feature-source', label: 'Show Selected Feature in Source',
       disabled: () => mapPane ? mapPane.sourceUnavailable() : 'Open the Map view first.', run: () => mapPane?.showSource() },
     { id: 'open-records', label: 'Open Records Table', aliases: ['array table', 'rows'], disabled: () => whenReady() ??
-      (recordScope() === undefined ? 'Select an array of objects in Structure.' : undefined), run: () => openRecords() },
+      (!canOpenRecords() ? 'Select an array of objects in Structure.' : undefined), run: () => openRecords(undefined, true) },
     { id: 'add-filter', label: 'Add Filter', disabled: () => records?.unavailable(), run: () => records?.focusFilter() },
     { id: 'sort-by', label: 'Sort By', disabled: () => records?.unavailable(), run: () => records?.focusSort() },
     { id: 'apply-records-view', label: 'Apply Records View…', aliases: ['saved filters', 'saved view'],
@@ -971,12 +1273,19 @@
       shortcut: direction === 'undo' ? `${mod}Z` : mac ? `${shiftMod}Z` : 'Ctrl+Y', disabled: () => editor?.hasHistory(direction) ? undefined : `No edits to ${direction}.`,
       run: () => { editor?.applyHistory(direction); void focusPane('source'); } })),
     ...panes.flatMap(({ view, label }) => [
-      { id: `focus-${view}`, label: `Focus ${label}`, aliases: view === 'tree' ? ['focus tree'] : ['focus editor', 'focus JSON'], disabled: () => whenReady() ?? (diskOnly && view === 'tree' ? 'Only the Source pane is available.' : undefined), run: () => focusPane(view) },
+      { id: `focus-${view}`, label: `Focus ${label}`, aliases: view === 'tree' ? ['focus tree'] : ['focus editor', 'focus JSON'], disabled: () => whenReady() ?? (diskOnly && view === 'tree' ? 'Only the Source pane is available.' : undefined), run: () => focusPane(view, true) },
       { id: `toggle-${view}`, label: `Toggle ${label} Pane`, aliases: [`show ${label}`, `hide ${label}`,
         ...(view === 'source' ? ['toggle JSON pane', 'show JSON', 'hide JSON'] : [])],
         disabled: () => whenReady() ?? (diskOnly ? 'Only the Source pane is available.' : !mapOpen && active.view === view ? `${label} is the only visible pane.` : undefined), run: () => togglePane(view) }
     ]),
-    { id: 'both-panes', label: 'Show Both Panes', aliases: ['split'], disabled: () => whenReady() ?? (diskOnly ? 'Only the Source pane is available.' : !mapOpen && active.view === 'split' ? 'Both panes are already visible.' : undefined), run: () => changeView('split') },
+    ...primaryViews.map(({ view, label }, index) => ({
+      id: `view-${view}`, label: `Switch to ${label}`, shortcut: `${mod}${index + 1}`,
+      disabled: () => whenReady() ?? (active.format !== 'json' ? 'Document views require JSON.'
+        : diskOnly && view !== 'source' ? 'Only Source is available.'
+        : diskStructure && view === 'records' ? 'Records is unavailable for this document.' : undefined),
+      run: () => switchDocumentView(view),
+    })),
+    { id: 'both-panes', label: 'Show Both Panes', aliases: ['split'], shortcut: `${mod}5`, disabled: () => whenReady() ?? (diskOnly ? 'Only the Source pane is available.' : documentView === 'split' && !mapOpen ? 'Both panes are already visible.' : undefined), run: () => switchDocumentView('split') },
     { id: 'toggle-sidebar', label: 'Toggle Document Sidebar', aliases: ['collapse sidebar', 'show documents'], run: toggleSidebar },
     { id: 'focus-divider', label: 'Focus Pane Divider', aliases: ['resize split'],
       disabled: () => document.querySelector('.pane-divider') ? undefined : 'Show both panes to resize them.',
@@ -993,7 +1302,7 @@
       disabled: () => !selected?.children ? 'Select a branch in Structure.' : active.expanded.includes(active.selected ?? 0) === expand ? 'The branch is already in that state.' : undefined,
       run: () => { toggleNode(active.selected ?? 0); return focusPane('tree'); } })),
     { id: 'tree-parent', label: 'Go to Parent Value', disabled: () => selected?.parent == null ? 'Select a value with a parent.' : undefined,
-      run: async () => { const parent = selected?.parent; const id = activeId; await focusPane('tree'); if (id === activeId && parent != null) tree?.reveal(parent); } },
+      run: async () => { const parent = selected?.parent; const id = activeId; await focusPane('tree'); if (id === activeId && parent != null) tree?.select(parent); } },
     { id: 'retry-save', label: 'Retry Session Save', disabled: () => status === 'Save failed' ? undefined : 'There is no failed save to retry.', run: retrySave },
   ];
   const paletteCommands = $derived([
@@ -1014,6 +1323,23 @@
       return;
     }
     if (palette.isOpen()) return;
+    const primary = mac ? event.metaKey : event.ctrlKey;
+    if (primary && !event.shiftKey && (event.key === '5' || active.format === 'json' && /^[1-4]$/.test(event.key))) {
+      event.preventDefault();
+      const view = event.key === '5' ? 'split' : primaryViews[Number(event.key) - 1].view;
+      if (!event.repeat) void switchDocumentView(view);
+      return;
+    }
+    const target = event.target;
+    if (primary && editor && target instanceof Element && !target.closest('input,textarea,select,[contenteditable]')) {
+      const key = event.key.toLowerCase();
+      const action = key === 'z' ? event.shiftKey ? 'redo' : 'undo' : key === 'y' && !mac ? 'redo' : undefined;
+      if (action && editor.hasHistory(action)) {
+        event.preventDefault();
+        editor.applyHistory(action);
+        return;
+      }
+    }
     switch (event.key.toLowerCase()) {
       case 'o': void openFile(); break;
       case 't': if (event.shiftKey) newPrivateTab(); else addTab(); break;
@@ -1119,17 +1445,17 @@
           <button type="button" bind:this={mapToggle} aria-pressed={mapOpen}
             onclick={() => mapOpen ? closeMap() : openMap(currentMap.array ? mapScope : undefined)}>Map</button>
         {/if}
-        {#if !diskOnly}<div class="pane-toggles" role="group" aria-label="Visible panes">
-          {#each panes as pane}
-            {@const onlyPane = !mapOpen && active.view === pane.view}
-            <button class="icon-button" type="button" aria-label={`${pane.label} pane`} aria-pressed={!mapOpen && (onlyPane || active.view === 'split')}
-              aria-disabled={onlyPane} disabled={!ready}
-              title={onlyPane ? `${pane.label} is the only visible pane` : `${active.view === 'split' ? 'Hide' : 'Show'} ${pane.label}`}
-              onclick={() => togglePane(pane.view)}>
-              <span class={`pane-icon ${pane.view}-icon`} aria-hidden="true"></span>
-            </button>
+        <select class="document-view" aria-label="Document view" disabled={!ready}
+          value={documentView} onchange={selectDocumentView}>
+          {#each primaryViews as { view, label }, index}
+            {#if active.format === 'json'}
+              <option value={view} disabled={diskOnly && view !== 'source' || diskStructure && view === 'records'}>{label} ({mod}{index + 1})</option>
+            {:else if view === 'tree' || view === 'source'}
+              <option value={view} disabled={diskOnly && view !== 'source'}>{label}</option>
+            {/if}
           {/each}
-        </div>{/if}
+          <option value="split" disabled={diskOnly}>Split ({mod}5)</option>
+        </select>
       </div>
     </header>
 
@@ -1171,16 +1497,27 @@
       {/key}
     {/if}
 
-    <div class="workbench-area" class:map-hidden={mapOpen} bind:clientHeight={workbenchHeight}>
+    {#if graphOpen && active.graph}
+      {#key active.id}
+        <Graph bind:this={graph} id={active.id} {nodes} large={Boolean(active.large)}
+          ready={active.large ? largeReady.has(active.id) && !diskOnly : Boolean(result) || !hasDraftText}
+          state={active.graph} location={locations.get(activeId)?.start}
+          save={(state) => { active.graph = state; changed(); }} choose={chooseGraph} reveal={revealGraph} />
+      {/key}
+    {/if}
+
+    <div class="workbench-area" class:map-hidden={mapOpen || graphOpen} bind:clientHeight={workbenchHeight}>
     {#if active.large}
       {#key active.id + active.format}
         <Large bind:this={largeView} bind:share commit={persistLayout} id={active.id} bytes={active.large.bytes} format={active.format} view={diskOnly ? 'source' : active.view} {diskOnly} {diskStructure} scope={active.scope ?? 0} offset={active.page ?? 0} selectedNode={active.selected}
-          position={active.cursor} end={highlight?.id === active.id && highlight.start === active.cursor ? highlight.end : undefined} ready={loadLarge}
+          position={active.cursor} end={highlight?.id === active.id && highlight.start === active.cursor ? highlight.end
+            : viewScroll.get(active.id)?.sourceRange?.[0] === active.cursor ? viewScroll.get(active.id)?.sourceRange?.[1] : undefined} ready={loadLarge}
           match={selectedMatch} formatted={formattedPreviews.has(activeId)} {sourceJump} storedFolds={foldsFor(active.id)}
-          browse={(scope, offset) => { foundNode = undefined; active.selected = null; active.scope = scope; active.page = offset; active.scrollRow = undefined; changed(); }}
+          browse={(scope, offset, row) => { if (row) locate(row.start, row.end, 'tree'); foundNode = undefined; active.selected = null; active.scope = scope; active.page = offset; active.scrollRow = undefined; changed(); }}
           resume={() => ({ row: active.scrollRow, byte: active.scrollByte })}
           remember={(field, position) => { if (active[field] !== position) { active[field] = position; changed(); } }}
-          jump={(start, end, node) => { if (selectedMatch?.node !== node) foundNode = undefined; active.selected = node ?? null; revealRange(start, end); }}
+          jump={(start, end, node) => { locate(start, end, 'source', ...(node === undefined ? [] : ['tree'] as const)); if (selectedMatch?.node !== node) foundNode = undefined; active.selected = node ?? null; revealRange(start, end); }}
+          {sourceSelected}
           records={openRecords} />
       {/key}
     {:else}
@@ -1195,9 +1532,11 @@
                 readOnly copyText={(start, end) => active.source.slice(draftPreview?.originalAt(start), draftPreview?.originalAt(end))}
                 onEdit={() => {}} canEdit={() => false} onMove={() => {}} folds={[]} onFolds={() => {}} />
             {/if}
-            <Source bind:this={editor} hidden={Boolean(draftPreview)} format={active.format} source={active.source} cursor={active.cursor} onEdit={edit} canEdit={bytesFit} {maxBytes}
+            <Source bind:this={editor} hidden={Boolean(draftPreview)} visible={active.view !== 'tree' && !mapOpen && !graphOpen} format={active.format} source={active.source} cursor={active.cursor} onEdit={edit} canEdit={bytesFit} {maxBytes}
               folds={foldsFor(active.id).editor} onFolds={(folds) => { foldsFor(active.id).editor = folds; }}
-              onMove={(cursor) => { if (cursor !== active.cursor) { active.cursor = cursor; changed(); } }} />
+              onMove={(cursor) => { if (cursor !== active.cursor) { active.cursor = cursor; changed(); } }}
+              onSelection={sourceSelected} resume={() => viewScroll.get(active.id)?.source}
+              initialRange={viewScroll.get(active.id)?.sourceRange} remember={(id, y) => rememberScroll(id, 'source', y)} id={active.id} />
           {/key}
         {/if}
         {#if diagnostic}<button type="button" class="diagnostic" onclick={showDiagnostic}>{diagnostic.message}</button>{/if}
@@ -1209,7 +1548,8 @@
           <div class="pane-head"><h2>Structure</h2>{#if nodes.length}<span>{nodes.length.toLocaleString()} values</span>{/if}</div>
           {#if nodes.length}
             {#key active.id}
-              <Tree bind:this={tree} {nodes} expanded={active.expanded} selected={active.selected} choose={selectNode} toggle={toggleNode} showJson={showNode} />
+              <Tree bind:this={tree} {nodes} expanded={active.expanded} selected={active.selected} choose={selectNode} toggle={toggleNode} showJson={showNode}
+                resume={() => viewScroll.get(active.id)?.tree} remember={(y) => rememberScroll(active.id, 'tree', y)} />
             {/key}
             {#if selected}
               <div class="inspector">
@@ -1218,13 +1558,40 @@
                 <div class="inspector-actions">
                   {#if recordScope() !== undefined}
                     {@const label = recordScope() === (active.selected ?? 0) ? 'Open records table' : 'Open containing records table'}
-                    <button type="button" class="icon-button" aria-label={label} title={label} onclick={() => openRecords()}>
+                    <button type="button" class="icon-button" aria-label={label} title={label} onclick={() => openRecords(recordScope())}>
                       <span class="table-icon" aria-hidden="true"></span>
                     </button>
                   {/if}
                   <button type="button" disabled={path === null} onclick={copyPointer}>{active.format === 'xml' ? 'Copy path' : 'Copy pointer'}</button>
                   <button type="button" onclick={copyValue}>Copy value</button>
+                  {#if active.format === 'json'}
+                    <button type="button" onclick={() => beginStructureEdit('replace')}>Replace value</button>
+                    {#if selected.kind === 'array' || selected.kind === 'object'}
+                      <button type="button" onclick={() => beginStructureEdit('add')}>{selected.kind === 'array' ? 'Add element' : 'Add member'}</button>
+                    {/if}
+                    {#if selected.parent !== null}
+                      {#if nodes[selected.parent].kind === 'object'}
+                        <button type="button" onclick={() => beginStructureEdit('rename')}>Rename member</button>
+                      {/if}
+                      <button type="button" onclick={() => beginStructureEdit('remove')}>Remove value</button>
+                    {/if}
+                  {/if}
                 </div>
+                {#if activeEdit}
+                  <form class="structure-edit" onsubmit={applyStructureEdit}>
+                    {#if activeEdit === 'rename' || (activeEdit === 'add' && selected.kind === 'object')}
+                      <label>Member name <input bind:value={editKey} /></label>
+                    {/if}
+                    {#if activeEdit === 'replace' || activeEdit === 'add'}
+                      <label>JSON value <textarea bind:value={editInput} rows="3" spellcheck="false"></textarea></label>
+                    {/if}
+                    {#if editError}<p role="alert">{editError}</p>{/if}
+                    <div class="inspector-actions">
+                      <button type="submit">{activeEdit === 'remove' ? 'Confirm remove' : 'Apply edit'}</button>
+                      <button type="button" onclick={() => { activeEdit = undefined; void focusPane('tree'); }}>Cancel</button>
+                    </div>
+                  </form>
+                {/if}
               </div>
             {/if}
           {:else if diagnostic}
@@ -1247,8 +1614,13 @@
 
     {#key active.id + active.format}
       <Records bind:this={records} id={active.id} format={active.format} privateTab={active.privateTab} source={active.large ? undefined : active.source} areaHeight={workbenchHeight} structure={nodes}
-        ready={ready && (!active.large || largeReady.has(active.id))} settings={diskOnly || diskStructure ? undefined : active.table}
-        save={(state) => { active.table = state; changed(); }} reveal={revealRange} />
+        ready={ready && (!active.large || largeReady.has(active.id))} settings={diskOnly || diskStructure || active.primary === 'tree' || active.primary === 'source' ? undefined : active.table}
+        save={saveRecords} reveal={showRecord}
+        resume={(key) => { const saved = viewScroll.get(active.id)?.records; return saved?.key === key ? saved.row : undefined; }}
+        remember={(id, key, row) => {
+          const saved = viewScroll.get(id)?.records;
+          if (saved?.key !== key || saved.row !== row) rememberScroll(id, 'records', { key, row });
+        }} />
     {/key}
     </div>
 
@@ -1267,6 +1639,11 @@
 
 <style>
   .workbench-area.map-hidden { display: none; }
+  .document-view { max-width: 10rem; }
+  .structure-edit { display: grid; gap: .45rem; margin-top: .55rem; }
+  .structure-edit label { display: grid; gap: .2rem; }
+  .structure-edit textarea { resize: vertical; font: 12px var(--mono); }
+  .structure-edit p { margin: 0; color: var(--danger); }
   .map-loading { flex: 1; padding: 16px; color: var(--muted); }
   .document-tools button[aria-pressed='true'] { color: var(--accent); }
 </style>

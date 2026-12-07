@@ -35,10 +35,12 @@
     total: number; offset: number; ambiguous: number; partial: boolean; columns: string[][]; fields: string[][];
     rows: { index: number; span: Span; cells: { text: string; kind: string; span?: Span }[] }[];
   };
-  let { id, format, privateTab, source, structure, ready, settings, save, reveal, areaHeight }: {
+  let { id, format, privateTab, source, structure, ready, settings, save, reveal, areaHeight, resume, remember }: {
     id: number; format: PayloadFormat; privateTab?: boolean; source?: string; ready: boolean; settings?: TableState; areaHeight: number;
     structure: readonly StructureNode[];
     save: (table: TableState) => void; reveal: (start: number, end: number) => void;
+    resume: (key: string) => number | undefined;
+    remember: (id: number, key: string, row: number) => void;
   } = $props();
 
   const heightKey = 'muvuel.recordsHeight';
@@ -118,6 +120,9 @@
   let toolbar = $state<HTMLDivElement>();
   let trigger: HTMLButtonElement | undefined;
   let panelMessage = $state('');
+  let location = $state.raw<{ start: number; end: number; key: string; input: string | undefined }>();
+  let marked = $state.raw<{ row: number; start: number; end: number }>();
+  let locationMessage = $state('');
   let editing = $state<number>();
   let field = $state('');
   let op = $state<Operator>('equals');
@@ -189,6 +194,8 @@
         release();
         if (previousTarget?.scope !== node || !key) dismiss(false);
       } else stopJobs();
+      marked = undefined;
+      locationMessage = '';
       previousTarget = node === undefined ? undefined : { input, scope: node };
       message = '';
       if (key === applied || !key) return;
@@ -221,8 +228,13 @@
         token = job.job;
         applied = key;
         appliedSort = query.sort;
-        if (viewport) viewport.scrollTop = 0;
+        const restored = resume(key) ?? 0;
         rows.reset(page.offset, page.rows, page.total);
+        await tick();
+        if (viewport && token === job.job) {
+          rows.seek(viewport, Math.min(restored, Math.max(0, page.total - 1)), page.total);
+          refreshRows();
+        }
       } else {
         message = 'Table query cancelled';
       }
@@ -242,6 +254,51 @@
     rows.update(viewport, result.total, async (offset) =>
       (await invoke<RecordPage>('record_page', { id, token: current, offset })).rows,
       (error) => { message = String(error); });
+  }
+
+  export function showLocation(start: number, end: number) {
+    if (format === 'json') location = { start, end, key: queryKey, input: source };
+  }
+
+  export function focus() { (viewport ?? toolbar?.querySelector<HTMLElement>('button'))?.focus(); }
+
+  $effect(() => {
+    const request = location;
+    const page = result;
+    const current = token;
+    if (!request || !viewport || !page || current === undefined || queryKey !== applied
+      || request.key !== applied || source !== request.input) return;
+    let live = true;
+    locationMessage = '';
+    void invoke<'outside' | 'filtered' | 'partial' | { row: number }>('locate_record',
+      { id, token: current, position: request.start }).then((match) => {
+      if (!live || !viewport || location !== request) return;
+      if (typeof match === 'object') {
+        marked = { row: match.row, start: request.start, end: request.end };
+        rows.seek(viewport, match.row, page.total);
+        refreshRows();
+      } else {
+        marked = undefined;
+        locationMessage = match === 'filtered' ? 'Selected record is filtered out'
+          : match === 'partial' ? 'Selected record is unavailable in this partial result'
+          : 'Selection is outside the current records';
+      }
+    }).catch(() => { if (live) locationMessage = 'Could not locate the selected record'; });
+    return () => { live = false; };
+  });
+
+  function selectRecord(span: Span, offset: number) {
+    location = undefined;
+    locationMessage = '';
+    marked = { row: offset, start: span[0], end: span[1] };
+    reveal(...span);
+  }
+
+  function selectedCell(row: RecordPage['rows'][number], offset: number) {
+    if (marked?.row !== offset || row.span[0] === marked.start) return;
+    const { start, end } = marked;
+    return row.cells.find(cell => cell.span?.[0] === start && cell.span[1] === end)
+      ?? row.cells.find(cell => cell.span && cell.span[0] <= start && start < cell.span[1]);
   }
 
   $effect(() => {
@@ -430,10 +487,11 @@
         {#if result}
           <span>{result.total.toLocaleString()} {result.total === 1 ? 'row' : 'rows'}{result.partial ? ' · Partial' : ''}</span>
         {/if}
-        <span class="records-status-detail" title={message || (result?.ambiguous ? `${result.ambiguous.toLocaleString()} ambiguous rows skipped in comparisons` : undefined)}>
+        <span class="records-status-detail" title={message || locationMessage || (result?.ambiguous ? `${result.ambiguous.toLocaleString()} ambiguous rows skipped in comparisons` : undefined)}>
           {#if pending}<span class="busy">{result ? '· Updating…' : 'Running query…'}</span>
           {:else if transfer}<span class="busy">· {transfer}</span>
           {:else if message}· {message}
+          {:else if locationMessage}· {locationMessage}
           {:else if result && queryKey !== applied}· Previous result
           {:else if result?.ambiguous}· {result.ambiguous.toLocaleString()} skipped
           {:else if !ready}<span class="busy">Waiting for document…</span>
@@ -548,8 +606,9 @@
     {#if result}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to scroll the Records viewport.) -->
       <div class="records-scroll virtual-scroll" role="region" aria-label="Matching records viewport" tabindex="0"
-        bind:this={viewport} bind:clientHeight={viewportHeight} onscroll={refreshRows}>
-        <table aria-label="Matching records" aria-rowcount={result.total + 1} style:min-width={80 + result.columns.length * 160 + 'px'}>
+        bind:this={viewport} bind:clientHeight={viewportHeight}
+        onscroll={() => { refreshRows(); if (applied) remember(id, applied, rows.top); }}>
+        <table aria-label="Matching records" aria-rowcount={result.total + 1}>
           <thead><tr aria-rowindex="1"><th scope="col">Index</th>
             {#each result.columns as column (pointer(column))}
               {@const sort = appliedSort && pointer(appliedSort.field) === pointer(column) ? appliedSort : undefined}
@@ -564,12 +623,14 @@
             <tr aria-hidden="true" class="record-space"><td colspan={result.columns.length + 1} style:height={rows.before + 'px'}></td></tr>
             {#each rows.rows as row, i (rows.first + i)}
               {#if row}
-              <tr aria-rowindex={rows.first + i + 2}><th scope="row"><button type="button" aria-label={'Show record ' + row.index} onclick={() => reveal(...row.span)}>{row.index}</button></th>
+              {@const offset = rows.first + i}
+              {@const currentCell = selectedCell(row, offset)}
+              <tr aria-rowindex={offset + 2} class:record-selected={marked?.row === offset}><th scope="row"><button type="button" aria-label={'Show record ' + row.index} aria-current={marked?.row === offset && !currentCell ? 'true' : undefined} onclick={() => selectRecord(row.span, offset)}>{row.index}</button></th>
                 {#each row.cells as cell}
                   <td>
                     {#if cell.span}
                       {@const span = cell.span}
-                      <button type="button" class={'node-value ' + cell.kind} title={cell.text} onclick={() => reveal(...span)}>{cell.text}</button>
+                      <button type="button" class={'node-value ' + cell.kind} title={cell.text} aria-current={currentCell === cell ? 'true' : undefined} onclick={() => selectRecord(span, offset)}>{cell.text}</button>
                     {:else}
                       <span class="missing-cell">{cell.text}</span>
                     {/if}

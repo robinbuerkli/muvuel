@@ -15,7 +15,7 @@ pub use coordinate_map::{CoordinateMap, MapAvailability, MapMapping};
 pub use disk::DiskJson;
 pub use find::{
     FIND_CONTEXT_MATCH, FIND_CONTEXT_RADIUS, FindContext, FindContextRequest, FindOptions,
-    FindResult, find_draft, find_draft_from, find_text,
+    FindResult, FindTarget, find_draft, find_draft_from, find_text,
 };
 pub use map_crs::MapCrs;
 pub use records::{RecordLocation, RecordPage, RecordResult, TableQuery, XmlRecordResult};
@@ -129,6 +129,8 @@ pub struct SourcePage {
     hidden: Vec<HiddenSource>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     insertions: Vec<(usize, usize)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    source_segments: Vec<(usize, usize, usize)>,
 }
 
 #[derive(Serialize)]
@@ -178,6 +180,7 @@ impl SourcePage {
             containers: Vec::new(),
             hidden: Vec::new(),
             insertions: Vec::new(),
+            source_segments: Vec::new(),
         }
     }
 }
@@ -305,7 +308,8 @@ impl PagedJson {
         let mut ends = Vec::with_capacity(PAGE_BYTES + 2);
         let mut output = String::with_capacity(page.text.len());
         let mut offset = 0;
-        for ch in page.text.chars() {
+        let mut previous_end = None;
+        for (byte, ch) in page.text.char_indices() {
             let before = offset;
             let first = ch.encode_utf8(&mut [0; 4]).as_bytes()[0];
             let units = ch.len_utf16();
@@ -313,9 +317,15 @@ impl PagedJson {
                 output.push_str(gap);
                 output.extend(std::iter::repeat_n(' ', indent));
                 offset += gap.len() + indent;
+                if previous_end == Some((offset, byte)) {
+                    page.source_segments.last_mut().unwrap().1 += units;
+                } else {
+                    page.source_segments.push((offset, offset + units, byte));
+                }
                 starts.extend(std::iter::repeat_n(offset, units));
                 output.push(ch);
                 offset += units;
+                previous_end = Some((offset, byte + ch.len_utf8()));
             } else {
                 starts.push(offset);
             }

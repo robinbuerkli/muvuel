@@ -637,6 +637,32 @@ async fn xml_preview(source: String) -> Result<Vec<(usize, usize)>, String> {
 }
 
 #[tauri::command]
+async fn large_target(
+    id: u32,
+    position: usize,
+    files: State<'_, LargeFiles>,
+) -> Result<Option<muvuel_core::FindTarget>, String> {
+    let document = files.require(id)?;
+    tauri::async_runtime::spawn_blocking(move || match document {
+        LargeDocument::Indexed(document) => Ok(document.target_at(position)),
+        LargeDocument::Disk(disk) => {
+            let Some(json) = disk.json.get() else {
+                return Ok(None);
+            };
+            disk.reopen()?;
+            let target = json
+                .target_at(position as u64)
+                .map_err(|error| error.to_string())?;
+            disk.reopen()?;
+            Ok(target)
+        }
+        _ => Ok(None),
+    })
+    .await
+    .map_err(|_| "Locating the Structure value was interrupted.")?
+}
+
+#[tauri::command]
 async fn large_page(
     id: u32,
     scope: u32,
@@ -1167,6 +1193,7 @@ fn main() {
             index_json,
             xml_preview,
             large_page,
+            large_target,
             large_breadcrumbs,
             large_source,
             copy_source_folds,
@@ -1183,6 +1210,7 @@ fn main() {
             coordinate_map::cancel_coordinate_map,
             analysis::query_records,
             analysis::record_page,
+            analysis::locate_record,
             analysis::release_table,
             analysis::copy_records,
             analysis::export_records,

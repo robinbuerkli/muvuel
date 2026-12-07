@@ -14,14 +14,28 @@ export type SourcePage = {
   containers: SourceContainer[];
   hidden: { from: number; to: number; placeholder: number | null }[];
   insertions?: [number, number][];
+  source_segments?: [number, number, number][];
 };
 
 export type SourcePiece =
   | { type: 'gutter'; number?: number; containers: SourceContainer[] }
   | { type: 'placeholder'; open: number }
-  | { type: 'text'; text: string; syntax?: string; highlight: boolean; anchor: boolean; inserted?: boolean };
+  | { type: 'text'; from: number; text: string; syntax?: string; highlight: boolean; anchor: boolean; inserted?: boolean };
 
 export type SourceGroup = { highlight: boolean; anchor: boolean; pieces: SourcePiece[] };
+
+export function sourceByteAt(page: SourcePage, offset: number): number {
+  const segments = page.source_segments;
+  let low = 0;
+  let high = segments?.length ?? 0;
+  while (segments && low < high) {
+    const middle = (low + high) >>> 1;
+    if (segments[middle][0] <= offset) low = middle + 1;
+    else high = middle;
+  }
+  const [display, end, byte] = segments?.[Math.max(0, low - 1)] ?? [0, page.text.length, 0];
+  return page.start + byte + new TextEncoder().encode(page.text.slice(display, Math.max(display, Math.min(end, offset)))).length;
+}
 
 export function visibleFolds(folds: SourceFold[]) {
   const visible: SourceFold[] = [];
@@ -72,7 +86,7 @@ export function sourcePieces(page: SourcePage, first: boolean, selected: boolean
       continue;
     }
     if (pos === text.length) {
-      if (selected && pos === start) pieces.push({ type: 'text', text: '', highlight: true, anchor: true });
+      if (selected && pos === start) pieces.push({ type: 'text', from: pos, text: '', highlight: true, anchor: true });
       break;
     }
     while (tokenIndex < tokens.length && tokens[tokenIndex][1] <= pos) tokenIndex++;
@@ -84,7 +98,7 @@ export function sourcePieces(page: SourcePage, first: boolean, selected: boolean
     const next = Math.min(text.length, newline < 0 ? Infinity : newline + 1, skip?.from ?? Infinity,
       token ? (syntax ? token[1] : token[0]) : Infinity, insertion ? insertion[inserted ? 1 : 0] : Infinity,
       start > pos ? start : Infinity, end > pos ? end : Infinity);
-    pieces.push({ type: 'text', text: text.slice(pos, next), syntax, highlight: pos >= start && pos < end && start >= 0, anchor: selected && pos === start, inserted });
+    pieces.push({ type: 'text', from: pos, text: text.slice(pos, next), syntax, highlight: pos >= start && pos < end && start >= 0, anchor: selected && pos === start, inserted });
     pos = next;
     if (pos === newline + 1) {
       line++;

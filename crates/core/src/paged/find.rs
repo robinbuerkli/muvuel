@@ -40,11 +40,17 @@ pub struct FindResult {
 }
 
 #[derive(Serialize)]
-struct FindTarget {
-    node: u32,
-    scope: u32,
-    offset: usize,
-    records: Option<u32>,
+pub struct FindTarget {
+    pub(super) node: u32,
+    pub(super) scope: u32,
+    pub(super) offset: usize,
+    pub(super) records: Option<u32>,
+}
+
+impl PagedJson {
+    pub fn target_at(&self, position: usize) -> Option<FindTarget> {
+        self.index.as_ref().ok()?.find_target(position)
+    }
 }
 
 pub const FIND_CONTEXT_RADIUS: usize = 48;

@@ -49,6 +49,63 @@ struct Tab {
     table: Option<TableState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     map: Option<crate::coordinate_map::MapSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    primary: Option<DocumentView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    graph: Option<GraphState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    navigation: Option<Navigation>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum DocumentView {
+    Source,
+    Tree,
+    Records,
+    Graph,
+}
+
+#[derive(Deserialize, Serialize)]
+struct GraphState {
+    root: u32,
+    offsets: std::collections::BTreeMap<u32, usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scroll: Option<f64>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Navigation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    location: Option<Location>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scroll: Option<ViewScroll>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Location {
+    start: usize,
+    end: usize,
+    seen: Vec<DocumentView>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ViewScroll {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tree: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_range: Option<[usize; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    records: Option<RecordScroll>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct RecordScroll {
+    key: String,
+    row: usize,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -221,13 +278,27 @@ mod tests {
         let store = Store::new(directory.clone());
         let workspace = serde_json::from_value(serde_json::json!({
             "activeId": 7, "tabs": [{ "id": 7, "title": "Draft", "source": "{", "view": "split",
-            "expanded": [0], "selected": 0, "cursor": 1 }]
+            "expanded": [0], "selected": 0, "cursor": 1, "primary": "graph",
+            "graph": { "root": 0, "offsets": { "0": 20 }, "scroll": 220.5 },
+            "navigation": { "location": { "start": 0, "end": 1, "seen": ["source", "graph"] },
+              "scroll": { "sourceRange": [0, 1], "tree": 150 } } }]
         }))
         .unwrap();
         store.save(workspace).unwrap();
         let restored = Store::new(directory.clone()).load().unwrap().unwrap();
         assert_eq!(restored.active_id, 7);
         assert_eq!(restored.tabs[0].source, "{");
+        assert!(matches!(
+            restored.tabs[0].primary,
+            Some(DocumentView::Graph)
+        ));
+        assert_eq!(restored.tabs[0].graph.as_ref().unwrap().offsets[&0], 20);
+        let navigation = restored.tabs[0].navigation.as_ref().unwrap();
+        assert_eq!(
+            navigation.scroll.as_ref().unwrap().source_range,
+            Some([0, 1])
+        );
+        assert_eq!(navigation.location.as_ref().unwrap().seen.len(), 2);
         let mut oversized = restored;
         oversized.tabs[0].source = "x".repeat(MAX_BYTES + 1);
         assert!(store.save(oversized).is_err());

@@ -21,6 +21,19 @@ export interface Breadcrumb {
   duplicate: boolean;
 }
 
+export function nodeAt(nodes: readonly Node[], position: number): number | undefined {
+  let low = 0;
+  let high = nodes.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (nodes[middle].entryStart <= position) low = middle + 1;
+    else high = middle;
+  }
+  for (let index: number | null = low > 0 ? low - 1 : null; index !== null; index = nodes[index].parent) {
+    if (position < nodes[index].end) return index;
+  }
+}
+
 function pointerSegment(label: string) {
   return label.replaceAll('~', '~0').replaceAll('/', '~1');
 }

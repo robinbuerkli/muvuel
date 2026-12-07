@@ -7,7 +7,7 @@
   import type { Breadcrumb } from './tree';
   import Workbench from './Workbench.svelte';
   import Breadcrumbs from './Breadcrumbs.svelte';
-  import { sourcePieces, visibleFolds, type SourceFold, type SourceGroup, type SourceContainer, type SourcePage as Source, type SourcePiece } from './source-page';
+  import { sourceByteAt, sourcePieces, visibleFolds, type SourceFold, type SourceGroup, type SourceContainer, type SourcePage as Source, type SourcePiece } from './source-page';
 
   import { RowWindow } from './row-window.svelte';
 
@@ -15,7 +15,7 @@
   type Page = { scope: Row; parent: number | null; parentOffset: number; offset: number; rows: Row[] };
   type Diagnostic = { message: string; offset: number };
   let { id, bytes, format, view, scope, offset, position, end, match, formatted, diskOnly, diskStructure, sourceJump, storedFolds, ready, browse, jump, records, resume, remember,
-    selectedNode, share = $bindable(), commit }: {
+    selectedNode, sourceSelected, share = $bindable(), commit }: {
     id: number;
     bytes: number;
     format: PayloadFormat;
@@ -34,8 +34,9 @@
     sourceJump: number;
     storedFolds: { raw: SourceFold[]; preview: SourceFold[] };
     ready: (id: number) => Promise<void>;
-    browse: (scope: number, offset: number) => void;
+    browse: (scope: number, offset: number, row?: Row) => void;
     jump: (start: number, end: number, node?: number) => void;
+    sourceSelected: (start: number, end: number) => void;
     records: (scope: number) => void;
     resume: () => { row?: number; byte?: number };
     remember: (field: 'scrollRow' | 'scrollByte', position: number) => void;
@@ -75,7 +76,6 @@
   const showSource = $derived(view !== 'tree');
   const showStructure = $derived(view !== 'source');
   const sourceEnd = $derived(chunks.at(-1)?.end ?? source?.end ?? 0);
-  const findOffset = $derived(match?.scope === scope ? match.offset : undefined);
   let breadcrumb = $state.raw<{ node: number; items: Breadcrumb[] }>();
   const selection = $derived(selectedNode ?? scope);
   const breadcrumbs = $derived(breadcrumb?.node === selection ? breadcrumb.items : []);
@@ -210,6 +210,25 @@
     void Promise.all([text, write]).catch(() => { copyError = 'Could not copy the folded JSON.'; });
   }
 
+  function captureSourceSelection() {
+    if (format !== 'json' || !sourceViewport) return;
+    const selection = window.getSelection();
+    if (!selection?.rangeCount) return;
+    const range = selection.getRangeAt(0);
+    const positionOf = (node: Node, offset: number) => {
+      if (!(node instanceof Text) || !sourceViewport?.contains(node)) return;
+      const piece = node.parentElement;
+      const from = piece?.dataset.sourceOffset;
+      if (!piece || from === undefined) return;
+      const start = Number(piece.closest<HTMLElement>('[data-source-chunk]')?.dataset.sourceChunk);
+      const chunk = chunks.find(chunk => chunk.start === start);
+      if (chunk) return sourceByteAt(chunk, Number(from) + offset);
+    };
+    const start = positionOf(range.startContainer, range.startOffset);
+    const finish = positionOf(range.endContainer, range.endOffset);
+    if (start !== undefined && finish !== undefined) sourceSelected(start, finish);
+  }
+
   const commands: Command[] = [
     { id: 'previous-source-page', label: 'Scroll Source Up', aliases: ['previous source page', 'previous json page'], disabled: previousSourceUnavailable, run: () => scrollSource(-1) },
     { id: 'next-source-page', label: 'Scroll Source Down', aliases: ['next source page', 'next json page'], disabled: nextSourceUnavailable, run: () => scrollSource(1) },
@@ -278,7 +297,9 @@
 
   $effect(() => {
     if (!loaded || !showStructure) return;
-    const query = { id, scope, offset: findOffset ?? untrack(() => resume().row) ?? offset };
+    const destination = match?.scope === scope ? match : undefined;
+    const saved = untrack(() => resume().row);
+    const query = { id, scope, offset: saved ?? destination?.offset ?? offset };
     // The explicit destination is reactive, separate from the position saved during scrolling.
     const requested = offset;
     let current = true;
@@ -291,7 +312,7 @@
       rows.reset(next.offset, next.rows, next.scope.children);
       await tick();
       if (!current || !structure || requested !== offset) return;
-      const matchRow = next.rows.findIndex(row => row.id === match?.node);
+      const matchRow = saved === undefined ? next.rows.findIndex(row => row.id === destination?.node) : -1;
       rows.seek(structure, matchRow < 0 ? query.offset : next.offset + matchRow, next.scope.children);
       refreshRows();
     }, (error: unknown) => {
@@ -346,22 +367,13 @@
     return () => { sourceEpoch++; };
   });
 
-  $effect(() => {
-    const node = match?.node;
-    if (node === undefined || paging || !page || !structure) return;
-    const index = page.rows.findIndex(row => row.id === node);
-    if (index >= 0) untrack(() => {
-      if (structure && page) rows.seek(structure, page.offset + index, page.scope.children);
-      refreshRows();
-    });
-  });
 </script>
 
 {#snippet gutter(number: number | undefined, containers: SourceContainer[])}
   <span class="source-gutter" aria-hidden={containers.length ? undefined : 'true'}>{#if number !== undefined}<span class="source-line-number" aria-hidden="true" data-line={number}></span>{/if}{#each containers as container, index (container.start)}{@const folded = collapsedStarts.has(container.start)}<button type="button" class="source-fold-toggle" class:secondary-fold={index > 0} data-fold-button={container.start} aria-label={folded ? 'Expand JSON block' : 'Collapse JSON block'} aria-expanded={!folded} onclick={() => toggleFold(container)}></button>{/each}</span>
 {/snippet}
 
-{#snippet codePieces(pieces: SourcePiece[])}{#each pieces as piece}{#if piece.type === 'gutter'}{@render gutter(piece.number, piece.containers)}{:else if piece.type === 'placeholder'}<span class="source-placeholder" data-source-fold={piece.open} aria-label="Folded JSON block">…</span>{:else if piece.inserted}<span data-preview-gap>{piece.text}</span>{:else if piece.syntax}<span class={'json-' + piece.syntax}>{piece.text}</span>{:else}{piece.text}{/if}{/each}{/snippet}
+{#snippet codePieces(pieces: SourcePiece[])}{#each pieces as piece}{#if piece.type === 'gutter'}{@render gutter(piece.number, piece.containers)}{:else if piece.type === 'placeholder'}<span class="source-placeholder" data-source-fold={piece.open} aria-label="Folded JSON block">…</span>{:else if piece.inserted}<span data-preview-gap>{piece.text}</span>{:else if piece.syntax || format === 'json'}<span class={piece.syntax ? 'json-' + piece.syntax : undefined} data-source-offset={piece.from}>{piece.text}</span>{:else}{piece.text}{/if}{/each}{/snippet}
 
 {#snippet chunkText(chunk: Source, groups: SourceGroup[])}
   {#each groups as group}
@@ -400,9 +412,9 @@
         {#if sourceError}
           <div class="empty" role="alert">{sourceError}</div>
         {:else if source}
-          <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to scroll the Source viewport.) -->
-          <div class="large-source virtual-scroll" role="region" aria-label="Source text" tabindex="0" bind:this={sourceViewport} onwheel={(event) => void fillSource(Math.sign(event.deltaY))} onscroll={sourceScrolled} oncopy={copySource}>
-            <pre><code>{#each rendered as { chunk, groups } (chunk.start)}<span class="chunk-start" data-byte={chunk.start} aria-hidden="true"></span>{#key chunk}{@render chunkText(chunk, groups)}{/key}{/each}</code></pre>
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (The Source viewport supports keyboard scrolling and text selections.) -->
+          <div class="large-source virtual-scroll" role="region" aria-label="Source text" tabindex="0" bind:this={sourceViewport} onwheel={(event) => void fillSource(Math.sign(event.deltaY))} onscroll={sourceScrolled} oncopy={copySource} onpointerup={captureSourceSelection} onkeyup={captureSourceSelection}>
+            <pre><code>{#each rendered as { chunk, groups } (chunk.start)}<span class="chunk-start" data-byte={chunk.start} aria-hidden="true"></span>{#key chunk}<span data-source-chunk={chunk.start}>{@render chunkText(chunk, groups)}</span>{/key}{/each}</code></pre>
           </div>
         {:else}
           <div class="empty" role="status"><span class="busy">Reading source…</span></div>
@@ -457,7 +469,7 @@
                   <div class="large-row" class:matched={marked} data-node={row.id} aria-current={marked ? 'true' : undefined}>
                     {#if row.children > 0}
                       <button type="button" class="branch" title={`Open children of ${label}`} aria-label={`Open children of ${label}`} disabled={paging}
-                        onclick={() => browse(row.id, 0)}>›</button>
+                        onclick={() => browse(row.id, 0, row)}>›</button>
                     {:else}
                       <span class="leaf" aria-hidden="true">·</span>
                     {/if}

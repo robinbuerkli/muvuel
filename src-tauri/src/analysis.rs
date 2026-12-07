@@ -3,8 +3,8 @@ mod tabular_export;
 use crate::{LargeDocument, LargeFiles, save_export_checked};
 use muvuel_core::{
     FIND_CONTEXT_MATCH, FIND_CONTEXT_RADIUS, FindContext, FindContextRequest, FindOptions,
-    FindResult, MAX_BYTES, PagedJson, PagedXml, PayloadFormat, RecordPage, RecordResult,
-    TableQuery, XmlRecordResult,
+    FindResult, MAX_BYTES, PagedJson, PagedXml, PayloadFormat, RecordLocation, RecordPage,
+    RecordResult, TableQuery, XmlRecordResult,
 };
 use std::borrow::Cow;
 use std::io::{Read, Seek, SeekFrom};
@@ -287,6 +287,22 @@ pub(crate) async fn record_page(
     async_runtime::spawn_blocking(move || table.page(offset))
         .await
         .map_err(|_| "Reading the records page was interrupted.".into())
+}
+
+#[tauri::command]
+pub(crate) async fn locate_record(
+    id: u32,
+    token: u64,
+    position: usize,
+    jobs: State<'_, Jobs>,
+) -> Result<RecordLocation, String> {
+    let table = jobs.table(id, token)?;
+    async_runtime::spawn_blocking(move || match table.as_ref() {
+        TableResult::Json(table) => table.locate(position),
+        TableResult::Xml(_) => RecordLocation::Outside,
+    })
+    .await
+    .map_err(|_| "Locating the record was interrupted.".into())
 }
 
 #[tauri::command]
