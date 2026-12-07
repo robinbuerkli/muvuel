@@ -12,7 +12,7 @@ A local-first workbench for editing and inspecting JSON and XML, browsing large 
 - **Records** — Browse JSON arrays and repeated XML elements as tables. Filter, sort, choose nested columns, and save views. Export matching JSON records as JSON, CSV, or XLSX.
 - **CSV and Excel import** — Browse delimited text and Excel worksheets as read-only Records tables backed by local JSON snapshots. CSV import detects commas, semicolons, and tabs, uses the first row as headers, and preserves cells as text. XLSX import uses the first populated row as headers, opens the first sheet with data rows, and lists the other sheets in Structure. It shows saved formula results when available.
 - **HTTP archives** — Open a `.har` capture to browse requests by method, URL, status, and timing. Select a row to jump to its original JSON.
-- **Map** — Plot GeoJSON points, lines, and areas on an offline Protomaps basemap. Map also appears for coordinate-like arrays, where you choose the axes and a coordinate system before plotting. Select any plotted feature to jump to its source.
+- **Map** — Plot GeoJSON points, lines, and areas on a street map with roads, railways, and place labels. Map also appears for coordinate-like arrays, where you choose the axes and a coordinate system before plotting. Select any plotted feature to jump to its source.
 - **Workspace** — Resume regular tabs across launches. Use the command palette (`⌘⇧P` or `Ctrl+Shift+P`) for keyboard navigation and system, light, or dark appearance.
 - **Private tabs** — Choose **New Private Tab** in Commands or press `⌘⇧T` or `Ctrl+Shift+T`. Files opened or dropped from a private tab join the private session. Private tabs and their Find, Records, and Map settings stay in memory. Explicit exports write to the location you choose.
 
@@ -22,11 +22,13 @@ A local-first workbench for editing and inspecting JSON and XML, browsing large 
 
 ## Coordinate maps
 
-![Muvuel plotting a GeoJSON route and four places in Switzerland on the offline world basemap, with a feature list and OpenStreetMap attribution.](docs/muvuel-map.png)
+![Muvuel plotting a GeoJSON line and four points in Zürich on Positron, with streets, railways, buildings, and OpenStreetMap attribution.](docs/muvuel-map.png)
 
 Open **Map** when the root or selected value is GeoJSON, or when the selected array contains coordinate-like rows. For ordinary arrays, use **Map Coordinates** to confirm the field names or tuple positions. The picker includes 268 coordinate systems searchable by name or EPSG code, including Swiss LV95 (EPSG:2056), LV03 (EPSG:21781), WGS 84, Web Mercator, and all WGS 84 UTM zones. Conversions run locally and use grid-free datum transformations for display. [swisstopo coordinate transformations](https://www.swisstopo.admin.ch/en/transformations-3d-position)
 
-The bundled Protomaps world map shows country boundaries and major cities offline. For street and building detail, choose **Open local basemap** and select a regional Protomaps `.pmtiles` archive. **Fit basemap coverage** takes you to the area covered by that file. The archive remains available in its tab until the app exits. [Protomaps downloads and OpenStreetMap licensing](https://docs.protomaps.com/basemaps/downloads)
+Regular tabs use OpenFreeMap’s Positron basemap with a north-up Web Mercator view. The tile provider receives requests for the visible area. Your payload and plotted geometry stay local. The bundled Protomaps overview appears automatically when street tiles are unavailable. Private tabs always use local maps. [OpenFreeMap](https://openfreemap.org/quick_start/)
+
+For offline street and building detail, choose **Open local basemap** and select a regional Protomaps `.pmtiles` archive. **Fit basemap coverage** takes you to the area covered by that file. The archive remains available in its tab until the app exits. [Protomaps downloads and OpenStreetMap licensing](https://docs.protomaps.com/basemaps/downloads)
 
 For example, use the PMTiles CLI to extract Zürich from a pinned Protomaps build.
 
@@ -97,6 +99,7 @@ node ui/tests/run-desktop-map.mjs target/debug/muvuel /path/to/usgs.geojson /tmp
 ```
 
 Set `MUVUEL_MAP_TEST_ARCHIVE` to a local Protomaps file for the test build to include the street basemap smoke check.
+Set `MUVUEL_TEST_ONLINE_MAP=1` when running `run-desktop-map.mjs` to also smoke-test Positron against the live provider.
 
 For Search and Records, generate both 100 MiB fixtures with `node ui/tests/analysis-fixtures.mjs /path/to/fixtures` and run the benchmark for each with `MUVUEL_BENCH_ANALYSIS=1`.
 
