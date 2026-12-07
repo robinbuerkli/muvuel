@@ -73,6 +73,11 @@ try {
       '{"type":"Feature","properties":null,"geometry":null}],"padding":"' + ' '.repeat(1024 * 1024) + '"}');
     await run('smoke', smokeFixture, root);
     await run('restore', smokeFixture, root);
+    if (process.env.MUVUEL_TEST_ONLINE_MAP === '1') {
+      const streetFixture = join(root, 'zurich.geojson');
+      await writeFile(streetFixture, '{"type":"Point","coordinates":[8.5403,47.3782]}');
+      await run('street', streetFixture, join(root, 'street'));
+    }
   }
 } finally {
   await rm(root, { recursive: true, force: true });

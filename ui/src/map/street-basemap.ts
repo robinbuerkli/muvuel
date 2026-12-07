@@ -13,28 +13,30 @@ const decodedLimit = 24 * 1024 * 1024;
 const archiveLayers = ['earth', 'landuse', 'water', 'boundaries', 'buildings', 'roads', 'places'];
 const label = ['to-string', ['coalesce', ['get', 'name:en'], ['get', 'name'], '']];
 const layerIs = (id: string) => ['==', ['get', 'layer'], id];
-const atZoom = (zoom: number) => ['<=', ['resolution'], 360 / (256 * 2 ** zoom)];
 
-const style: FlatStyleLike = [
-  { filter: layerIs('earth'), style: { 'fill-color': '#edf0e6', 'z-index': 0 } },
-  { filter: layerIs('landuse'), style: { 'fill-color': '#d4e2c9', 'z-index': 1 } },
-  { filter: layerIs('water'), style: { 'fill-color': '#c4dee7', 'stroke-color': '#c4dee7', 'stroke-width': 1, 'z-index': 2 } },
-  { filter: layerIs('buildings'), style: { 'fill-color': '#d8d2c8', 'stroke-color': '#c9c0b6', 'stroke-width': 0.5, 'z-index': 3 } },
-  { filter: layerIs('boundaries'), style: { 'stroke-color': '#7c8295', 'stroke-width': 1, 'stroke-line-dash': [4, 3], 'z-index': 4 } },
-  { filter: ['all', layerIs('roads'), ['in', ['get', 'kind'], ['literal', ['highway', 'major_road']]]],
-    style: { 'stroke-color': '#bf8b5a', 'stroke-width': 1.7, 'z-index': 6 } },
-  { filter: ['all', layerIs('roads'), atZoom(10)], style: { 'stroke-color': '#ab9e8d', 'stroke-width': 0.9, 'z-index': 5 } },
-  { filter: ['all', layerIs('roads'), atZoom(13), ['has', 'name']], style: {
-    'text-value': label, 'text-placement': 'line', 'text-font': '11px system-ui',
-    'text-fill-color': '#554637', 'text-stroke-color': '#fcf8ef', 'text-stroke-width': 2, 'z-index': 7,
-  } },
-  { filter: ['all', layerIs('places'), ['has', 'name'], ['any',
-    ['==', ['get', 'kind'], 'country'], ['==', ['get', 'kind_detail'], 'city'], atZoom(7)]], style: {
-    'circle-radius': 2.5, 'circle-fill-color': '#455853',
-    'text-value': label, 'text-font': '600 12px system-ui', 'text-offset-y': -10,
-    'text-fill-color': '#263a33', 'text-stroke-color': '#fcfff8', 'text-stroke-width': 3, 'z-index': 8,
-  } },
-];
+const styleFor = (resolutionAtZoom: (zoom: number) => number): FlatStyleLike => {
+  const atZoom = (zoom: number) => ['<=', ['resolution'], resolutionAtZoom(zoom)];
+  return [
+    { filter: layerIs('earth'), style: { 'fill-color': '#edf0e6', 'z-index': 0 } },
+    { filter: layerIs('landuse'), style: { 'fill-color': '#d4e2c9', 'z-index': 1 } },
+    { filter: layerIs('water'), style: { 'fill-color': '#c4dee7', 'stroke-color': '#c4dee7', 'stroke-width': 1, 'z-index': 2 } },
+    { filter: layerIs('buildings'), style: { 'fill-color': '#d8d2c8', 'stroke-color': '#c9c0b6', 'stroke-width': 0.5, 'z-index': 3 } },
+    { filter: layerIs('boundaries'), style: { 'stroke-color': '#7c8295', 'stroke-width': 1, 'stroke-line-dash': [4, 3], 'z-index': 4 } },
+    { filter: ['all', layerIs('roads'), ['in', ['get', 'kind'], ['literal', ['highway', 'major_road']]]],
+      style: { 'stroke-color': '#bf8b5a', 'stroke-width': 1.7, 'z-index': 6 } },
+    { filter: ['all', layerIs('roads'), atZoom(10)], style: { 'stroke-color': '#ab9e8d', 'stroke-width': 0.9, 'z-index': 5 } },
+    { filter: ['all', layerIs('roads'), atZoom(13), ['has', 'name']], style: {
+      'text-value': label, 'text-placement': 'line', 'text-font': '11px system-ui',
+      'text-fill-color': '#554637', 'text-stroke-color': '#fcf8ef', 'text-stroke-width': 2, 'z-index': 7,
+    } },
+    { filter: ['all', layerIs('places'), ['has', 'name'], ['any',
+      ['==', ['get', 'kind'], 'country'], ['==', ['get', 'kind_detail'], 'city'], atZoom(7)]], style: {
+      'circle-radius': 2.5, 'circle-fill-color': '#455853',
+      'text-value': label, 'text-font': '600 12px system-ui', 'text-offset-y': -10,
+      'text-fill-color': '#263a33', 'text-stroke-color': '#fcfff8', 'text-stroke-width': 3, 'z-index': 8,
+    } },
+  ];
+};
 
 async function decompress(bytes: ArrayBuffer, compression: Compression, signal: AbortSignal): Promise<ArrayBuffer> {
   signal.throwIfAborted();
@@ -58,7 +60,8 @@ async function decompress(bytes: ArrayBuffer, compression: Compression, signal: 
   }
 }
 
-export async function streetBasemap(file: File, signal: AbortSignal, onTile: () => void, onError: () => void) {
+export async function streetBasemap(file: File, signal: AbortSignal, resolutionAtZoom: (zoom: number) => number,
+  onTile: () => void, onError: () => void) {
   class LocalSource extends FileSource {
     async getBytes(offset: number, length: number) {
       signal.throwIfAborted();
@@ -109,6 +112,6 @@ export async function streetBasemap(file: File, signal: AbortSignal, onTile: () 
       });
     },
   });
-  const layer = new VectorTileLayer({ source, style, declutter: true, cacheSize: 96, renderMode: 'vector' });
+  const layer = new VectorTileLayer({ source, style: styleFor(resolutionAtZoom), declutter: true, cacheSize: 96, renderMode: 'vector' });
   return { layer, source, bounds };
 }

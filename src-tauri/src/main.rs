@@ -1056,6 +1056,19 @@ fn main() {
     #[cfg(target_os = "macos")]
     let builder = builder.menu(about::menu).on_menu_event(about::handle_event);
     #[cfg(debug_assertions)]
+    let builder = if benchmark_fixture().is_some()
+        && matches!(
+            std::env::var("MUVUEL_MAP_TEST").as_deref(),
+            Ok("smoke" | "restore" | "benchmark")
+        ) {
+        // The restored map can mount before the smoke script starts observing it.
+        builder.append_invoke_initialization_script(
+            "\nObject.defineProperty(navigator, 'onLine', { configurable: true, value: false });\n",
+        )
+    } else {
+        builder
+    };
+    #[cfg(debug_assertions)]
     let builder = builder.on_page_load(|webview, payload| {
         if payload.event() == PageLoadEvent::Finished && benchmark_fixture().is_some() {
             let script = if let Some(map_mode) = std::env::var_os("MUVUEL_MAP_TEST") {

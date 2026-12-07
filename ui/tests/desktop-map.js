@@ -16,6 +16,10 @@ const status = () => find('.feature-summary')?.textContent ?? '';
 const mapTab = () => find('.document-tab.current .tab-label');
 const out = [];
 const violations = [];
+function simulateNetwork(connected) {
+  Object.defineProperty(navigator, 'onLine', { configurable: true, value: connected });
+  window.dispatchEvent(new Event(connected ? 'online' : 'offline'));
+}
 document.addEventListener('securitypolicyviolation', event => violations.push(event.blockedURI));
 new PerformanceObserver(list => {
   for (const { name } of list.getEntries()) {
@@ -83,8 +87,10 @@ async function smoke(restore) {
     await wait(() => worldMap() && status().includes('2 plotted'), 'restored map and confirmed mapping');
     const session = await invoke('load_session');
     const tab = session.tabs.find(tab => tab.id === session.activeId);
+    const [longitude, latitude] = tab.map.viewport ?? [];
     if (!tab.map.open || tab.map.mapping.crs !== 2056 ||
-      !tab.map.viewport?.every(Number.isFinite) || session.tabs.some(tab => tab.title === 'private-coordinates.json')) {
+      !(longitude > 7 && longitude < 9 && latitude > 46 && latitude < 49) ||
+      session.tabs.some(tab => tab.title === 'private-coordinates.json')) {
       throw new Error('The mapping, viewport or private tab policy did not survive restart.');
     }
     return;
@@ -142,6 +148,11 @@ async function smoke(restore) {
   await wait(() => mapTab()?.title === 'route.geojson' && button('Map'), 'GeoJSON route eligibility');
   button('Map').click();
   await wait(() => worldMap() && status().includes('1 plotted'), 'plotted GeoJSON polyline');
+
+  dropText('polar.geojson', '{"type":"Point","coordinates":[35,89]}');
+  await wait(() => mapTab()?.title === 'polar.geojson' && button('Map'), 'polar GeoJSON');
+  button('Map').click();
+  await wait(() => readyMap() && find('[data-projection="EPSG:4326"]') && status().includes('1 plotted'), 'polar fallback');
 
   const tuples = '[[2683941.5303,1247167.3930],[2600000,1200000],["8",0]]';
   dropText('tuples.json', '{"positions":' + tuples + '}');
@@ -202,6 +213,36 @@ async function smoke(restore) {
   normal.click();
   await wait(readyMap, 'normal map after selecting its tab');
   await wait(() => find('.save-status')?.textContent === 'Saved locally', 'saved active map');
+}
+
+async function streetSmoke() {
+  await wait(() => button('Open file') && !button('Open file').disabled, 'the workbench');
+  button('Open file').click();
+  await wait(() => button('Map'), 'street map fixture');
+  button('Map').click();
+  await wait(() => find('[data-basemap="street"] [data-projection="EPSG:3857"]') && status().includes('1 plotted'), 'Positron tiles and overlay in Web Mercator');
+  if (!out.some(url => url.startsWith('https://tiles.openfreemap.org/planet/') && url.endsWith('.pbf')) ||
+      !find('.map-credit')?.textContent.includes('OpenFreeMap') || !find('.map-credit')?.textContent.includes('OpenMapTiles')) {
+    throw new Error('The visible street map is missing tiles or attribution.');
+  }
+  if (button('Go offline') || button('Street map')) throw new Error('The manual basemap toggle is still visible.');
+  simulateNetwork(false);
+  await wait(worldMap, 'bundled overview after going offline');
+  simulateNetwork(true);
+  await wait(() => find('[data-basemap="street"]'), 'Positron after returning to street mode');
+  await command('new private tab', 'new-private-tab');
+  await wait(() => !mapVisible(), 'the private scratch tab');
+  await delay(250);
+  const privateRequests = out.length;
+  dropText('private-point.geojson', '{"type":"Point","coordinates":[2.3522,48.8566]}');
+  await wait(() => mapTab()?.title === 'private-point.geojson' && button('Map'), 'private GeoJSON');
+  button('Map').click();
+  await wait(worldMap, 'offline basemap in a private tab');
+  await delay(250);
+  if (out.length !== privateRequests) {
+    throw new Error('Private tabs must stay offline.');
+  }
+  if (violations.length) throw new Error(JSON.stringify({ violations }));
 }
 
 async function benchmark() {
@@ -358,6 +399,9 @@ try {
   if (mode === 'benchmark') {
     const result = await benchmark();
     await emit('navigation-benchmark', { ...result, externalRequests: out, blockedRequests: violations });
+  } else if (mode === 'street') {
+    await streetSmoke();
+    await emit('desktop-smoke', true);
   } else {
     await smoke(mode === 'restore');
     if (out.length || violations.length) throw new Error(JSON.stringify({ out, violations }));

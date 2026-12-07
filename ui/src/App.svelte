@@ -1156,6 +1156,7 @@
           <div class="map-loading" role="status">Loading coordinate map…</div>
         {:then { default: MapPane }}
           <MapPane bind:this={mapPane} id={active.id} source={active.large ? undefined : active.source} settings={active.map}
+            privateTab={Boolean(active.privateTab)}
             ready={ready && (!active.large || (largeReady.has(active.id) && !diskOnly))}
             loadError={active.large ? diskIndexErrors.get(active.id) : undefined}
             basemap={streetBasemaps.get(active.id)} setBasemap={(file) => {

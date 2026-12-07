@@ -27,13 +27,14 @@
   const systemLabel = (system: (typeof systems)[number]) => typeof system.code === 'number'
     ? `${system.name} (EPSG:${system.code})` : system.name;
 
-  let { id, source, ready, loadError, settings, arrayHint, basemap, setBasemap, close, confirm, moved, reveal }: {
+  let { id, source, ready, loadError, settings, arrayHint, privateTab, basemap, setBasemap, close, confirm, moved, reveal }: {
     id: number;
     source?: string;
     ready: boolean;
     loadError?: string;
     settings: MapSettings;
     arrayHint: boolean;
+    privateTab: boolean;
     basemap?: File;
     setBasemap: (file?: File) => void;
     close: () => void;
@@ -50,6 +51,10 @@
   let renderFailure = $state('');
   let overviewFailure = $state(false);
   let overviewDrawn = $state(false);
+  let connected = $state(navigator.onLine);
+  let streetDrawn = $state(false);
+  let streetFailure = $state(false);
+  const online = $derived(connected && !privateTab && !basemap);
   let basemapFailure = $state('');
   let basemapReady = $state(false);
   let basemapDrawn = $state(false);
@@ -114,8 +119,7 @@
     overviewDrawn = false;
     void import('./map/render').then(({ renderMap }) => {
       if (!current) return;
-      instance = renderMap(target, select, moved);
-      instance.update(extracted.features, saved);
+      instance = renderMap(target, extracted.features, saved, select, moved);
       renderer = instance;
       const failedOverview = () => { if (current) overviewFailure = true; };
       void instance.openOverview(() => { if (current) overviewDrawn = true; }, failedOverview).catch(failedOverview);
@@ -124,6 +128,26 @@
       current = false;
       instance?.dispose();
       renderer = undefined;
+    };
+  });
+
+  $effect(() => {
+    const instance = renderer;
+    const enabled = online;
+    streetDrawn = false;
+    streetFailure = false;
+    if (!instance || !enabled) return;
+    const controller = new AbortController();
+    const signal = controller.signal;
+    const failed = () => { if (!signal.aborted && !streetDrawn) streetFailure = true; };
+    void instance.openStreetMap(signal, () => {
+      if (signal.aborted) return;
+      streetDrawn = true;
+      streetFailure = false;
+    }, failed).catch(failed);
+    return () => {
+      controller.abort();
+      instance.removeStreetMap();
     };
   });
 
@@ -152,6 +176,7 @@
     if (file) setBasemap(file);
     event.currentTarget.value = '';
   }
+
 
   $effect(() => { renderer?.select(selected); });
 
@@ -210,6 +235,8 @@
   export function fit() { renderer?.fit(); }
   export function showSource() { if (picked) reveal(...picked.range); }
 </script>
+
+<svelte:window bind:online={connected} />
 
 <section class="map-view" aria-label="Map view">
   <header class="map-header">
@@ -294,14 +321,14 @@
 
   {#if result && configured}
     <div class="map-content">
-      <div class="map-canvas-wrap" data-basemap={basemapDrawn ? 'regional' : overviewDrawn ? 'world' : undefined}>
+      <div class="map-canvas-wrap" data-basemap={basemapDrawn ? 'regional' : streetDrawn ? 'street' : overviewDrawn ? 'world' : undefined}>
         <!-- svelte-ignore a11y_no_noninteractive_tabindex (OpenLayers handles keyboard pan and zoom on its focus target.) -->
         <div class="map-canvas" role="region" aria-label="Map canvas. Use arrow keys to pan and plus or minus to zoom." tabindex="0" bind:this={viewport}></div>
         {#if renderFailure}
           <div class="map-render-error" role="alert">Could not load the map renderer. {renderFailure}</div>
         {:else if !renderer}
           <div class="map-render-error" role="status">Loading map…</div>
-        {:else if overviewFailure && !basemapDrawn}
+        {:else if overviewFailure && !basemapDrawn && !streetDrawn}
           <div class="map-render-error" role="status">Could not load the bundled basemap.</div>
         {/if}
         <div class="map-controls" role="group" aria-label="Map navigation">
@@ -311,9 +338,17 @@
           </div>
           <button type="button" class="fit-map" aria-label="Fit features" title="Fit features" onclick={fit} disabled={Boolean(fitUnavailable())}><span aria-hidden="true"></span></button>
         </div>
+        {#if streetFailure && overviewDrawn}
+          <span class="map-basemap-status" role="status">Street map unavailable. Showing offline map.</span>
+        {/if}
         <span class="map-credit">
           <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap contributors</a>
-          · <a href="https://protomaps.com/" target="_blank" rel="noreferrer">Protomaps</a>
+          {#if streetDrawn}
+            · <a href="https://openfreemap.org/" target="_blank" rel="noreferrer">OpenFreeMap</a>
+            · <a href="https://openmaptiles.org/" target="_blank" rel="noreferrer">© OpenMapTiles</a>
+          {:else}
+            · <a href="https://protomaps.com/" target="_blank" rel="noreferrer">Protomaps</a>
+          {/if}
         </span>
       </div>
       <aside class="map-features" aria-label="Map features">
@@ -405,6 +440,7 @@
     linear-gradient(currentColor, currentColor) right bottom / 1.5px 5px; background-repeat: no-repeat; }
   .map-credit { position: absolute; inset: auto 8px 8px auto; max-width: calc(100% - 16px); padding: 3px 7px; border: 1px solid var(--line); border-radius: 5px; color: var(--text); background: var(--source); font-size: 11px; }
   .map-credit a { color: inherit; text-decoration-color: var(--muted); text-underline-offset: 2px; }
+  .map-basemap-status { position: absolute; bottom: 34px; right: 8px; padding: 3px 7px; border-radius: 5px; background: var(--source); color: var(--text); font-size: 11px; }
   .map-render-error { position: absolute; inset: 45% 15% auto; padding: 8px; text-align: center; color: #334845; background: #f8fcf9; }
   .map-features { display: flex; flex-direction: column; border-inline-start: 1px solid var(--line); background: var(--source); overflow: auto; }
   .feature-summary { display: grid; gap: 4px; padding: 12px 12px 8px; color: var(--muted); font-size: 11px; }

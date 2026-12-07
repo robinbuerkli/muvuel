@@ -27,6 +27,7 @@
     "@lezer/highlight": "^1.2.1",
     "@tauri-apps/api": "^2.0.0",
     "ol": "10.11.0",
+    "ol-mapbox-style": "13.11.0",
     "pmtiles": "4.3.2",
     "svelte": "^5.0.0"
   },
