@@ -18,7 +18,7 @@ pub use find::{
     FindResult, find_draft, find_draft_from, find_text,
 };
 pub use map_crs::MapCrs;
-pub use records::{RecordPage, RecordResult, TableQuery, XmlRecordResult};
+pub use records::{RecordLocation, RecordPage, RecordResult, TableQuery, XmlRecordResult};
 pub use xml::{PagedXml, PayloadFormat, inspect_xml};
 
 const PAGE_ROWS: usize = 200;

@@ -74,6 +74,15 @@ struct RecordRow {
     cells: Vec<CellPreview>,
 }
 
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RecordLocation {
+    Outside,
+    Filtered,
+    Partial,
+    Row(usize),
+}
+
 #[derive(Serialize)]
 struct CellPreview {
     kind: &'static str,
@@ -138,6 +147,7 @@ impl SortKey<'_> {
 
 pub struct RecordResult {
     document: Arc<PagedJson>,
+    scope: u32,
     rows: Vec<u32>,
     columns: Vec<Field>,
     fields: Vec<Field>,
@@ -453,6 +463,7 @@ impl RecordResult {
         };
         Ok(Self {
             document,
+            scope,
             rows,
             columns,
             fields,
@@ -460,6 +471,35 @@ impl RecordResult {
             partial,
             offsets,
         })
+    }
+
+    fn source_offset(&self, byte: u32) -> usize {
+        let byte = byte as usize;
+        let index = self.offsets.partition_point(|&(end, _)| end <= byte);
+        byte - index.checked_sub(1).map_or(0, |i| self.offsets[i].1)
+    }
+
+    pub fn locate(&self, position: usize) -> RecordLocation {
+        let index = self
+            .document
+            .index
+            .as_ref()
+            .expect("record result has an index");
+        let children = index.child_ids(self.scope);
+        let before = children.partition_point(|&id| {
+            self.source_offset(index.entries[id as usize].start) <= position
+        });
+        let Some(&row) = before.checked_sub(1).and_then(|i| children.get(i)) else {
+            return RecordLocation::Outside;
+        };
+        if position >= self.source_offset(index.entries[row as usize].end) {
+            return RecordLocation::Outside;
+        }
+        match self.rows.iter().position(|&id| id == row) {
+            Some(offset) => RecordLocation::Row(offset),
+            None if self.partial => RecordLocation::Partial,
+            None => RecordLocation::Filtered,
+        }
     }
 
     pub fn page(&self, offset: usize) -> RecordPage {
@@ -472,10 +512,7 @@ impl RecordResult {
         let offset = offset.min(self.rows.len().saturating_sub(1)) / PAGE_SIZE * PAGE_SIZE;
         let span = |id: u32| {
             let entry = index.entries[id as usize];
-            [entry.start as usize, entry.end as usize].map(|byte| {
-                let index = self.offsets.partition_point(|&(end, _)| end <= byte);
-                byte - index.checked_sub(1).map_or(0, |i| self.offsets[i].1)
-            })
+            [entry.start, entry.end].map(|byte| self.source_offset(byte))
         };
         let rows = self.rows[offset..self.rows.len().min(offset + PAGE_SIZE)]
             .iter()
@@ -734,6 +771,36 @@ mod tests {
             assert!(result.write_json(Vec::new(), 8, || false).is_err());
             assert!(result.write_json(Vec::new(), MAX_BYTES, || true).is_err());
         }
+    }
+
+    #[test]
+    fn locates_a_source_selection_in_the_current_sorted_and_filtered_result() {
+        let source = r#"[{"a":10,"🚀":true},{"a":2},{"a":5}]"#;
+        let query = TableQuery {
+            sort: Some(Sort {
+                field: vec!["a".into()],
+                descending: true,
+                numeric: false,
+            }),
+            filters: vec![Condition {
+                field: vec!["a".into()],
+                op: Operator::Greater,
+                operand: "2".into(),
+            }],
+            ..Default::default()
+        };
+        let result = RecordResult::build(
+            Arc::new(PagedJson::new(source.into())),
+            &query,
+            true,
+            || false,
+        )
+        .unwrap();
+        let at = |text| source[..source.find(text).unwrap()].encode_utf16().count();
+        assert_eq!(result.locate(at("🚀")), RecordLocation::Row(0));
+        assert_eq!(result.locate(at("2")), RecordLocation::Filtered);
+        assert_eq!(result.locate(at("5")), RecordLocation::Row(1));
+        assert_eq!(result.locate(0), RecordLocation::Outside);
     }
 
     #[test]

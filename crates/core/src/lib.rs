@@ -10,8 +10,8 @@ pub use formatter::format_json;
 pub use paged::{
     Breadcrumb, CoordinateMap, DiskJson, FIND_CONTEXT_MATCH, FIND_CONTEXT_RADIUS, FindContext,
     FindContextRequest, FindOptions, FindResult, MapAvailability, MapCrs, MapMapping, PAGE_BYTES,
-    Page, PagedJson, PagedXml, PayloadFormat, RecordPage, RecordResult, SourcePage, TableQuery,
-    XmlRecordResult, find_draft, find_draft_from, find_text, inspect_xml, newline_count,
+    Page, PagedJson, PagedXml, PayloadFormat, RecordLocation, RecordPage, RecordResult, SourcePage,
+    TableQuery, XmlRecordResult, find_draft, find_draft_from, find_text, inspect_xml, newline_count,
 };
 
 pub const MAX_BYTES: usize = 1024 * 1024;
